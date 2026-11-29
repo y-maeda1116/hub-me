@@ -1,0 +1,205 @@
+"""Tests for hub_sweep publish module."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+from hub_sweep.agent import AgentResult
+from hub_sweep.gh import GhError
+from hub_sweep.git import GitError, ensure_bare_clone, prepare_worktree, remote_head
+from hub_sweep.publish import (
+    PublishResult,
+    build_pr_body,
+    build_pr_title,
+    create_pr,
+    publish_fix,
+    publish_issue,
+    wait_ci,
+)
+
+IDENTITY = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+PR_URL = "https://github.com/y-maeda1116/alpha/pull/7"
+
+
+def git_in(cwd, *args):
+    env = {**os.environ, **IDENTITY}
+    return subprocess.run(
+        ["git", "-c", "init.defaultBranch=main", *args],
+        cwd=cwd, check=True, capture_output=True, text=True, env=env,
+    ).stdout.strip()
+
+
+def done_result(**overrides) -> AgentResult:
+    values = dict(
+        status="done", summary="要約", tests=("npm test",),
+        commit_subject="fix: guard require", commit_body="変更の説明",
+        pr_title="kanji-puzzle.js を直す", pr_body="変更内容。",
+    )
+    return AgentResult(**{**values, **overrides})
+
+
+class TestPrText(unittest.TestCase):
+    def test_title_prefix_added_once(self):
+        self.assertEqual(build_pr_title("題名"), "[auto] 題名")
+        self.assertEqual(build_pr_title("[auto] 題名"), "[auto] 題名")
+
+    def test_body_gets_closes_when_missing(self):
+        body = build_pr_body("変更内容。", 40, "Hub-Sweep-Issue: alpha#40")
+        self.assertTrue(body.startswith("Closes #40\n\n変更内容。"))
+        self.assertTrue(body.rstrip().endswith("Hub-Sweep-Issue: alpha#40"))
+        self.assertIn("自動巡回", body)
+
+    def test_body_keeps_existing_closes(self):
+        body = build_pr_body("Closes #40\n\n変更内容。", 40, "Hub-Sweep-Issue: alpha#40")
+        self.assertEqual(body.count("Closes #40"), 1)
+
+
+class TestCreatePr(unittest.TestCase):
+    @patch("hub_sweep.publish.gh", return_value=f"{PR_URL}\n")
+    def test_create_pr_returns_url_and_number(self, gh_mock):
+        url, number = create_pr(repo="alpha", head="auto/issue-40-x", base="main",
+                                title="[auto] 題名", body="本文")
+        self.assertEqual((url, number), (PR_URL, 7))
+        gh_mock.assert_called_once_with([
+            "pr", "create", "-R", "y-maeda1116/alpha", "--base", "main",
+            "--head", "auto/issue-40-x", "--title", "[auto] 題名", "--body", "本文",
+        ])
+
+    @patch("hub_sweep.publish.gh", return_value="something unexpected")
+    def test_unexpected_output_raises(self, _gh_mock):
+        with self.assertRaises(GhError):
+            create_pr(repo="alpha", head="b", base="main", title="t", body="b")
+
+
+class RepoCase(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.dict(os.environ, IDENTITY)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.origin = self.tmp / "origin"
+        self.origin.mkdir()
+        git_in(self.origin, "init", "-q")
+        (self.origin / "README.md").write_text("hello\n")
+        git_in(self.origin, "add", "-A")
+        git_in(self.origin, "commit", "-q", "-m", "chore: init")
+        self.bare = self.tmp / "alpha.git"
+        ensure_bare_clone(self.origin.as_uri(), self.bare)
+        self.worktree = self.tmp / "work" / "alpha"
+
+    def change(self, name="a.txt", text="a\n"):
+        (self.worktree / name).write_text(text)
+
+
+@patch("hub_sweep.publish.create_pr", return_value=(PR_URL, 7))
+class TestPublishIssue(RepoCase):
+    def publish(self, result, **kwargs):
+        values = dict(worktree=self.worktree, repo="alpha", issue_number=40,
+                      branch="auto/issue-40-x", base_ref="main", base_sha=self.base, result=result)
+        return publish_issue(**{**values, **kwargs})
+
+    def setUp(self):
+        super().setUp()
+        self.base = prepare_worktree(self.bare, self.worktree, remote_head(self.bare, "main"))
+
+    def test_issue_publishes_branch_and_pr(self, create_pr_mock):
+        self.change()
+        result = self.publish(done_result())
+        self.assertEqual(result.status, "published")
+        self.assertEqual((result.pr_url, result.pr_number), (PR_URL, 7))
+        # Pushes reach the upstream, which "origin" stands in for.
+        self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-40-x"), result.commit_sha)
+        message = git_in(self.worktree, "log", "-1", "--format=%B")
+        self.assertIn("fix: guard require", message)
+        self.assertIn("Hub-Sweep-Issue: alpha#40", message)
+        args = create_pr_mock.call_args.kwargs
+        self.assertEqual(args["title"], "[auto] kanji-puzzle.js を直す")
+        self.assertTrue(args["body"].startswith("Closes #40\n\n"))
+        self.assertEqual((args["base"], args["head"]), ("main", "auto/issue-40-x"))
+
+    def test_done_without_tests_is_failed(self, create_pr_mock):
+        self.change()
+        result = self.publish(done_result(tests=()))
+        self.assertEqual(result.status, "failed")
+        create_pr_mock.assert_not_called()
+        self.assertEqual(git_in(self.origin, "branch", "--list", "auto/issue-40-x"), "")
+
+    def test_done_with_bad_subject_is_failed(self, create_pr_mock):
+        self.change()
+        result = self.publish(done_result(commit_subject="修正"))
+        self.assertEqual(result.status, "failed")
+        create_pr_mock.assert_not_called()
+
+    def test_skipped_never_publishes(self, create_pr_mock):
+        self.change()
+        result = self.publish(AgentResult(status="skipped", reason="方針が未決"))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("方針が未決", result.detail)
+        create_pr_mock.assert_not_called()
+
+    def test_nothing_changed_is_failed(self, create_pr_mock):
+        result = self.publish(done_result())
+        self.assertEqual(result.status, "failed")
+        create_pr_mock.assert_not_called()
+
+    @patch("hub_sweep.publish.push", side_effect=GitError("rejected"))
+    def test_rejected_push_is_reported_as_failed(self, _push_mock, create_pr_mock):
+        self.change()
+        result = self.publish(done_result())
+        self.assertEqual(result.status, "failed")
+        self.assertIn("rejected", result.detail)
+        create_pr_mock.assert_not_called()
+
+
+
+class TestPublishFix(RepoCase):
+    def setUp(self):
+        super().setUp()
+        git_in(self.origin, "branch", "pr-12")
+        ensure_bare_clone(self.origin.as_uri(), self.bare)
+        self.base = prepare_worktree(self.bare, self.worktree, remote_head(self.bare, "pr-12"))
+
+    def publish(self, result):
+        return publish_fix(worktree=self.worktree, repo="alpha", pr_number=12,
+                           branch="pr-12", base_sha=self.base, result=result)
+
+    def test_fix_publishes_commit_to_pr_branch(self):
+        self.change()
+        result = self.publish(done_result(commit_subject="fix: ci", pr_title="", pr_body=""))
+        self.assertEqual(result.status, "published")
+        self.assertEqual(result.pr_number, 12)
+        self.assertEqual(git_in(self.origin, "rev-parse", "pr-12"), result.commit_sha)
+        message = git_in(self.worktree, "log", "-1", "--format=%B")
+        self.assertIn("fix: ci", message)
+        self.assertIn("Hub-Sweep-Fix: alpha#12", message)
+
+    def test_skipped_fix_is_not_pushed(self):
+        self.change()
+        result = self.publish(AgentResult(status="skipped", reason="外部サービスの障害"))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(git_in(self.origin, "rev-parse", "pr-12"), self.base)
+
+
+class TestWaitCi(unittest.TestCase):
+    @patch("hub_sweep.publish.wait_for_checks", return_value="SUCCESS")
+    def test_delegates_to_wait_for_checks(self, wait_mock):
+        self.assertEqual(wait_ci("alpha", 12, timeout=60), "SUCCESS")
+        wait_mock.assert_called_once_with("alpha", 12, timeout=60)
+
+
+if __name__ == "__main__":
+    unittest.main()
