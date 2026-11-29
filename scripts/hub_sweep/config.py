@@ -20,6 +20,10 @@ SCHEDULE_MINUTE = 0
 AGENT_TIMEOUT_SECONDS = {"issue": 45 * 60, "pr": 30 * 60}
 AGENT_MAX_TURNS = 150
 AGENT_COMMAND = ("cc-cloud",)
+# Passed to the agent as --model. GLM-5.4 has no flash variant on api.z.ai
+# (glm-5.4-flash is rejected as an unknown model): the flash model of the
+# Coding Plan is GLM-5.3-Flash, at about a quarter of GLM-5.4's credits.
+AGENT_MODEL = "glm-5.3-flash"
 CI_WAIT_SECONDS = 20 * 60
 RERUN_WAIT_SECONDS = 20 * 60
 RUN_DEADLINE_SECONDS = 4 * 60 * 60

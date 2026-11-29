@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .config import AGENT_COMMAND, AGENT_MAX_TURNS, CONVENTIONAL_SUBJECT
+from .config import AGENT_COMMAND, AGENT_MAX_TURNS, AGENT_MODEL, CONVENTIONAL_SUBJECT
 
 log = logging.getLogger("hub_sweep.agent")
 
@@ -29,6 +29,10 @@ KIND_LABELS = {"issue": "open issue への対応", "pr": "失敗している PR 
 
 # Credentials the agent must not inherit from the sweep's own process.
 TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
+# Variables of whatever session started the sweep by hand (a Claude Code or
+# herdr tab). A launchd run has none of them, and the agent's run must not
+# depend on how the sweep was started.
+SESSION_PREFIXES = ("CLAUDE", "HERDR_")
 
 # Denied on top of the user's own settings. This is the second layer behind
 # agent_env: the agent has no GitHub credentials to misuse in the first place.
@@ -122,6 +126,7 @@ def agent_env(base: Mapping[str, str], gh_config_dir: Path) -> dict[str, str]:
     env = {
         key: value for key, value in base.items()
         if key not in TOKEN_VARIABLES
+        and not key.startswith(SESSION_PREFIXES)
         and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
     }
     env.update(
@@ -187,11 +192,14 @@ def write_settings(package_dir: Path, out_dir: Path, python: str) -> Path:
     return settings
 
 
-def build_command(*, command: Sequence[str], max_turns: int, settings: Path) -> list[str]:
-    """Command line of one headless run."""
+def build_command(
+    *, command: Sequence[str], max_turns: int, settings: Path, model: str = AGENT_MODEL
+) -> list[str]:
+    """Command line of one headless run. An empty `model` leaves the choice to the command."""
     return [
         *command,
         "-p",
+        *(["--model", model] if model else []),
         "--permission-mode", "auto",
         "--strict-mcp-config",
         "--max-turns", str(max_turns),
@@ -298,6 +306,7 @@ def run_agent(
     timeout: int,
     command: Sequence[str] = AGENT_COMMAND,
     max_turns: int = AGENT_MAX_TURNS,
+    model: str = AGENT_MODEL,
     popen=subprocess.Popen,
 ) -> tuple[AgentResult, dict | None]:
     """Run the agent in `worktree` and return its result and raw output.
@@ -306,7 +315,7 @@ def run_agent(
     `timeout` seconds is killed with its whole process group and reported as
     an error.
     """
-    argv = build_command(command=command, max_turns=max_turns, settings=settings)
+    argv = build_command(command=command, max_turns=max_turns, settings=settings, model=model)
     gh_config_dir = result_path.parent / GH_CONFIG_DIRNAME
     gh_config_dir.mkdir(parents=True, exist_ok=True)
     log.info("agent: %s", " ".join(argv[:3]))

@@ -97,12 +97,21 @@ class TestBuildCommand(unittest.TestCase):
         argv = build_command(command=("cc-cloud",), max_turns=150, settings=Path("/tmp/settings.json"))
         self.assertEqual(argv, [
             "cc-cloud", "-p",
+            "--model", "glm-5.3-flash",
             "--permission-mode", "auto",
             "--strict-mcp-config",
             "--max-turns", "150",
             "--output-format", "json",
             "--settings", "/tmp/settings.json",
         ])
+
+    def test_explicit_model_overrides_the_default(self):
+        argv = build_command(command=("cc-cloud",), max_turns=1, settings=Path("/tmp/s.json"), model="glm-5.4")
+        self.assertEqual(argv[argv.index("--model") + 1], "glm-5.4")
+
+    def test_empty_model_leaves_the_choice_to_the_command(self):
+        argv = build_command(command=("cc-cloud",), max_turns=1, settings=Path("/tmp/s.json"), model="")
+        self.assertNotIn("--model", argv)
 
 
 class TestParseResult(unittest.TestCase):
@@ -254,6 +263,16 @@ class TestAgentEnv(unittest.TestCase):
         base = {"GH_TOKEN": "t"}
         agent_env(base, Path("/tmp/run/gh-config"))
         self.assertEqual(base, {"GH_TOKEN": "t"})
+
+    def test_drops_the_launching_sessions_own_variables(self):
+        # Started by hand from a Claude Code or herdr tab, the sweep must not
+        # hand its session's socket, token and ids to the agent: a launchd run
+        # has none of them, and both ways must behave the same.
+        base = {"PATH": "/bin", "HOME": "/Users/x", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "abc",
+                "CLAUDE_CODE_MESSAGING_TOKEN": "secret", "HERDR_ENV": "1"}
+        env = agent_env(base, Path("/tmp/run/gh-config"))
+        self.assertEqual([key for key in env if key.startswith(("CLAUDE", "HERDR_"))], [])
+        self.assertEqual((env["PATH"], env["HOME"]), ("/bin", "/Users/x"))
 
 
 class TestWriteSettings(unittest.TestCase):
