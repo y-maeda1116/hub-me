@@ -45,15 +45,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
+- `divination-journal` — chore: update PoE data (_2026-11-29_)
 - `divination-journal` — chore: update PoE data (_2026-11-28_)
 - `go-shichi-go` — Merge pull request #112 from y-maeda1116/dependabot/npm_and_yarn/testing-library/jest-dom-8.0.0 (_2026-11-27_)
-- `divination-journal` — chore: update PoE data (_2026-11-27_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 6 repos — working with **TypeScript**, **Python**, **CSS**, **JavaScript**, **Shell**
+Recently active in 4 repos — working with **TypeScript**, **Python**, **CSS**, **JavaScript**, **Shell**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
