@@ -3,8 +3,10 @@
 
 The sweep's agent works locally only. Pushes, pull requests, comments and
 reruns are done by run.py after it has checked the agent's result. This hook
-is the second layer behind the prompt and permissions.deny. It stops an agent
-that goes off script; it is not a sandbox.
+is the third layer, behind agent.agent_env (the agent has no GitHub
+credentials), the prompt and permissions.deny. It looks only at commands in
+command position, so a quoted or otherwise hidden command can pass it. It
+stops an agent that goes off script; it is not a sandbox.
 """
 import json
 import re
@@ -17,13 +19,17 @@ ENV_PREFIX = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s+)*"
 WRAPPERS = r"(?:(?:sudo|command|exec|nohup|time|env|xargs)\s+)*"
 FORBIDDEN = (
     r"git\s+(?:push|remote)\b",
-    r"gh\s+pr\s+(?:create|merge|close|comment|edit|review|ready|reopen|lock)\b",
-    r"gh\s+issue\s+(?:create|close|comment|edit|delete|transfer|pin|reopen|lock)\b",
-    r"gh\s+(?:api|secret|auth|repo|release|workflow|gist|project|extension)\b",
+    r"gh\s+pr\s+(?:create|merge|close|comment|edit|review|ready|reopen|lock|unlock)\b",
+    r"gh\s+issue\s+(?:create|close|comment|edit|delete|transfer|pin|reopen|lock|unlock)\b",
+    r"gh\s+(?:api|secret|auth|repo|release|workflow|gist|project|extension|config|alias"
+    r"|ssh-key|gpg-key|codespace|cache|artifact|attestation)\b",
     r"gh\s+run\s+(?:rerun|cancel|delete|download|watch)\b",
     r"gh\s+label\s+(?:create|edit|delete)\b",
     r"(?:npm|pnpm|yarn)\s+publish\b",
     r"docker\s+push\b",
+    # An inline script hides whatever it runs.
+    r"(?:ba|z|da)?sh\s+-c\b",
+    r"eval\b",
 )
 FORBIDDEN_COMMAND = re.compile(SEGMENT_START + ENV_PREFIX + WRAPPERS + "(?:" + "|".join(FORBIDDEN) + ")")
 

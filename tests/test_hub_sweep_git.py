@@ -153,7 +153,10 @@ class TestSquashCommit(GitRepoTestCase):
     def test_creates_one_commit(self):
         (self.worktree / "a.txt").write_text("a\n")
         (self.worktree / "b.txt").write_text("b\n")
-        sha, files = squash_commit(self.worktree, self.base, "feat: add files\n\nbody\n")
+        sha, files = squash_commit(self.worktree, self.base, "feat: add files\n\nbody\n",
+                                   trailer="Hub-Sweep-Issue: alpha#1")
+        message = git_in(self.worktree, "log", "-1", "--format=%B").rstrip()
+        self.assertEqual(message, "feat: add files\n\nbody\n\nHub-Sweep-Issue: alpha#1")
         self.assertEqual(files, 2)
         self.assertEqual(git_in(self.worktree, "rev-parse", "HEAD"), sha)
         self.assertEqual(git_in(self.worktree, "log", "--format=%s", f"{self.base}..HEAD"), "feat: add files")
@@ -169,6 +172,14 @@ class TestSquashCommit(GitRepoTestCase):
         _, files = squash_commit(self.worktree, self.base, "feat: add a and b\n\nbody\n")
         self.assertEqual(files, 2)
         self.assertEqual(git_in(self.worktree, "rev-list", "--count", f"{self.base}..HEAD"), "1")
+
+    def test_agent_body_is_kept_literally(self):
+        # '#' lines and the scissors line of the agent's body must not be cut by git.
+        (self.worktree / "a.txt").write_text("a\n")
+        body = "fix: a\n\n# not a comment\n# ------------------------ >8 ------------------------\nkept"
+        squash_commit(self.worktree, self.base, body, trailer="Hub-Sweep-Fix: alpha#12")
+        message = git_in(self.worktree, "log", "-1", "--format=%B").rstrip()
+        self.assertEqual(message, body + "\n\nHub-Sweep-Fix: alpha#12")
 
     def test_sensitive_path_blocks_commit(self):
         (self.worktree / "src.txt").write_text("ok\n")

@@ -62,6 +62,11 @@ class TestPrText(unittest.TestCase):
         self.assertTrue(body.rstrip().endswith("Hub-Sweep-Issue: alpha#40"))
         self.assertIn("自動巡回", body)
 
+    def test_body_mentions_are_neutralized(self):
+        body = build_pr_body("cc @someone です。", 40, "Hub-Sweep-Issue: alpha#40")
+        self.assertIn("`@someone`", body)
+        self.assertNotIn(" @someone", body)
+
     def test_body_keeps_existing_closes(self):
         body = build_pr_body("Closes #40\n\n変更内容。", 40, "Hub-Sweep-Issue: alpha#40")
         self.assertEqual(body.count("Closes #40"), 1)

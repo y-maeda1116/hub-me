@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from hub_sweep import agent
 from hub_sweep.agent import (
     AgentResult,
+    agent_env,
     build_command,
     parse_result,
     render_prompt,
@@ -82,7 +83,7 @@ class TestPrompt(unittest.TestCase):
         values = {
             "kind_label": "ラベル", "repo": "alpha", "number": "12", "title": "題名", "url": "https://example.test",
             "start_point": "起点", "failed_checks": "build", "result_path": "/tmp/result.json",
-            "head": "pr-12", "head_sha": "a" * 40,
+            "head": "pr-12", "head_sha": "a" * 40, "context_dir": "/tmp/run/context", "base": "main",
         }
         for kind in ("issue", "pr"):
             prompt = render_prompt(select_task_block(template, kind), values)
@@ -143,6 +144,22 @@ class TestParseResult(unittest.TestCase):
         write_json(self.path, {"status": "finished"})
         self.assertEqual(parse_result(self.path).status, "error")
 
+    def test_subject_with_newline_is_error(self):
+        write_json(self.path, {**DONE, "commit_subject": "fix: a\nCloses #1"})
+        self.assertEqual(parse_result(self.path).status, "error")
+
+    def test_long_subject_is_error(self):
+        write_json(self.path, {**DONE, "commit_subject": "fix: " + "a" * 80})
+        self.assertEqual(parse_result(self.path).status, "error")
+
+    def test_comment_like_subject_is_error(self):
+        write_json(self.path, {**DONE, "commit_subject": "# fix: commented out"})
+        self.assertEqual(parse_result(self.path).status, "error")
+
+    def test_title_with_newline_is_error(self):
+        write_json(self.path, {**DONE, "pr_title": "a\nb"})
+        self.assertEqual(parse_result(self.path).status, "error")
+
     def test_lists_are_coerced_to_strings(self):
         write_json(self.path, {**DONE, "tests": ["npm test", 42]})
         self.assertEqual(parse_result(self.path).tests, ("npm test", "42"))
@@ -191,11 +208,52 @@ class TestRunAgent(unittest.TestCase):
         self.assertEqual(result.status, "error")
         self.assertIn("上限", result.detail)
 
-    def test_unreadable_output_is_error(self):
-        result, raw = self.run_it(FakeProc(stdout="", stderr="command not found"))
+    def test_unreadable_output_is_error_without_echoing_it(self):
+        # Agent output may hold anything; it stays in the local log, not the report.
+        result, raw = self.run_it(FakeProc(stdout="", stderr="command not found TOKEN=abc"))
         self.assertEqual(result.status, "error")
-        self.assertIn("command not found", result.detail)
+        self.assertIn("読めませんでした", result.detail)
+        self.assertNotIn("TOKEN", result.detail)
         self.assertIsNone(raw)
+
+    def test_error_output_is_not_echoed(self):
+        raw = json.dumps({"type": "result", "subtype": "error_during_execution",
+                          "is_error": True, "result": "secret-ish text"})
+        result, _ = self.run_it(FakeProc(stdout=raw))
+        self.assertEqual(result.status, "error")
+        self.assertNotIn("secret-ish", result.detail)
+
+    def test_agent_runs_without_credentials(self):
+        write_json(self.result, DONE)
+        proc = FakeProc(stdout=self.raw)
+        self.run_it(proc)
+        env = proc.kwargs["env"]
+        self.assertEqual(env["GH_CONFIG_DIR"], str(self.result.parent / "gh-config"))
+        self.assertTrue((self.result.parent / "gh-config").is_dir())
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+
+
+class TestAgentEnv(unittest.TestCase):
+    def test_drops_tokens_and_isolates_credentials(self):
+        base = {"PATH": "/bin", "HOME": "/Users/x", "GH_TOKEN": "t", "GITHUB_TOKEN": "t2",
+                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "leak"}
+        env = agent_env(base, Path("/tmp/run/gh-config"))
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("GITHUB_TOKEN", env)
+        self.assertEqual((env["PATH"], env["HOME"]), ("/bin", "/Users/x"))
+        self.assertEqual(env["GH_CONFIG_DIR"], "/tmp/run/gh-config")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("credential.helper", ""))
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_base_environment_is_not_mutated(self):
+        base = {"GH_TOKEN": "t"}
+        agent_env(base, Path("/tmp/run/gh-config"))
+        self.assertEqual(base, {"GH_TOKEN": "t"})
 
 
 class TestWriteSettings(unittest.TestCase):
@@ -212,6 +270,9 @@ class TestWriteSettings(unittest.TestCase):
         self.assertIn('"/usr/bin/python3"', command)
         self.assertIn(f'"{PACKAGE_DIR / "guard.py"}"', command)
         self.assertNotIn("Bash(gh run:*)", data["permissions"]["deny"])
+        for rule in ("Bash(gh pr reopen:*)", "Bash(gh config:*)", "Bash(gh run rerun:*)",
+                     "Read(~/.config/gh/**)", "Read(~/.ssh/**)", "Read(~/.gitconfig)"):
+            self.assertIn(rule, data["permissions"]["deny"])
 
 
 if __name__ == "__main__":

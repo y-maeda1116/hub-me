@@ -133,9 +133,13 @@ def sensitive_paths(paths: list[str]) -> list[str]:
     return flagged
 
 
-def squash_commit(worktree: Path, base: str, message: str) -> tuple[str, int]:
+def squash_commit(worktree: Path, base: str, message: str, *, trailer: str = "") -> tuple[str, int]:
     """Fold everything since `base` into one commit with `message`.
 
+    `message` is the agent's subject and body, taken literally: with
+    --cleanup=whitespace git keeps '#' lines and never cuts at the scissors
+    line. The sweep's own `trailer` line is appended after it here, not with
+    git's --trailer, which would file it before a paragraph of '#' lines.
     Returns (sha of the new commit, number of paths in it). Raises GitError
     when there is nothing to commit or a path looks like it holds secrets.
     """
@@ -149,7 +153,10 @@ def squash_commit(worktree: Path, base: str, message: str) -> tuple[str, int]:
     flagged = sensitive_paths(staged)
     if flagged:
         raise GitError("秘密情報の可能性があるファイルが含まれるため commit を中止しました: " + ", ".join(flagged))
-    git("commit", "--quiet", "-F", "-", cwd=worktree, input_text=f"{message.rstrip()}\n")
+    text = message.strip()
+    if trailer:
+        text = f"{text}\n\n{trailer}"
+    git("commit", "--quiet", "--cleanup=whitespace", "-F", "-", cwd=worktree, input_text=f"{text}\n")
     return git("rev-parse", "HEAD", cwd=worktree), len(staged)
 
 

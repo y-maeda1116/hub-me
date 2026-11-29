@@ -12,6 +12,7 @@ from .config import CONVENTIONAL_SUBJECT, FIX_TRAILER, ISSUE_TRAILER, OWNER, PR_
 from .gh import GhError, gh
 from .git import GitError, push, squash_commit
 from .rerun import wait_for_checks
+from .safe_text import for_public
 
 log = logging.getLogger("hub_sweep.publish")
 
@@ -38,18 +39,18 @@ def _closes(issue_number: int) -> re.Pattern:
 
 
 def build_pr_body(body: str, issue_number: int, trailer: str) -> str:
-    text = body.strip()
+    text = for_public(body)
     if not _closes(issue_number).search(text):
         text = f"Closes #{issue_number}\n\n{text}" if text else f"Closes #{issue_number}"
     return f"{text}\n\n---\n\n自動巡回 (hub-sweep) による PR です。merge は管理者が行います。\n\n{trailer}"
 
 
-def commit_message(result: AgentResult, trailer_line: str) -> str:
+def commit_message(result: AgentResult) -> str:
+    """Subject and body as the agent wrote them; the trailer is added by git."""
     parts = [result.commit_subject.strip()]
     if result.commit_body.strip():
         parts.append(result.commit_body.strip())
-    parts.append(trailer_line)
-    return "\n\n".join(parts) + "\n"
+    return "\n\n".join(parts)
 
 
 def create_pr(*, repo: str, head: str, base: str, title: str, body: str) -> tuple[str, int]:
@@ -70,7 +71,7 @@ def _why_not(result: AgentResult) -> str | None:
         return result.detail or result.reason or f"status が done ではありません ({result.status})"
     if not result.tests:
         return "テスト結果がありません"
-    if not CONVENTIONAL_SUBJECT.match(result.commit_subject.strip()):
+    if not CONVENTIONAL_SUBJECT.fullmatch(result.commit_subject.strip()):
         return f"commit_subject が Conventional Commits の形式ではありません: {result.commit_subject!r}"
     return None
 
@@ -86,7 +87,7 @@ def publish_issue(
         return PublishResult("failed", detail=problem)
     trailer_line = f"{ISSUE_TRAILER}: {repo}#{issue_number}"
     try:
-        sha, files = squash_commit(worktree, base_sha, commit_message(result, trailer_line))
+        sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
         push(worktree, f"{sha}:refs/heads/{branch}")
         url, number = create_pr(
             repo=repo, head=branch, base=base_ref,
@@ -110,7 +111,7 @@ def publish_fix(
         return PublishResult("failed", detail=problem)
     trailer_line = f"{FIX_TRAILER}: {repo}#{pr_number}"
     try:
-        sha, files = squash_commit(worktree, base_sha, commit_message(result, trailer_line))
+        sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
         push(worktree, f"{sha}:refs/heads/{branch}")
     except (GitError, GhError) as exc:
         return PublishResult("failed", detail=str(exc))

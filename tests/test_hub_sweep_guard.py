@@ -34,6 +34,11 @@ class TestGuardBlocks(unittest.TestCase):
         self.assert_blocked("npm test; git push -u origin feat/x")
         self.assert_blocked("echo ok | git push")
 
+    def test_blocks_inline_shell_and_eval(self):
+        self.assert_blocked('bash -c "git push"')
+        self.assert_blocked("sh -c 'gh pr merge 12'")
+        self.assert_blocked('eval "gh pr merge 12"')
+
     def test_blocks_push_with_env_prefix(self):
         self.assert_blocked("GH_TOKEN=x git push --force")
 
@@ -45,6 +50,8 @@ class TestGuardBlocks(unittest.TestCase):
             "gh release create v1", "gh workflow run ci.yml", "gh run rerun 123 --failed",
             "gh run cancel 123", "gh label create manual", "npm publish", "docker push x/y:1",
             "git remote add up https://example.test",
+            "gh config list", "gh issue reopen 4", "gh pr lock 3", "gh ssh-key list",
+            "gh extension install x", "gh codespace list",
         ):
             with self.subTest(command=command):
                 self.assert_blocked(command)
