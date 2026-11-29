@@ -1,0 +1,299 @@
+"""Decide what the sweep works on: open issues and failing pull requests."""
+import datetime as dt
+import re
+from dataclasses import dataclass
+
+from .config import (
+    ALLOWED_PR_AUTHORS,
+    EXCLUDE_LABELS,
+    FAILING_ROLLUP_STATES,
+    FIX_ATTEMPT_LIMIT,
+    FIX_TRAILER,
+    ISSUE_CAP,
+    OWNER,
+    PR_CAP,
+)
+from .gh import graphql
+from .repos import parse_repo_table
+
+BASE_URL = f"https://github.com/{OWNER}"
+
+QUERY = """
+query($owner: String!, $cursor: String) {
+  user(login: $owner) {
+    repositories(first: 100, ownerAffiliations: OWNER, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        name
+        isArchived
+        issues(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
+          totalCount
+          nodes {
+            number
+            title
+            url
+            createdAt
+            author { login }
+            labels(first: 20) { nodes { name } }
+          }
+        }
+        pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
+          totalCount
+          nodes {
+            number
+            title
+            body
+            url
+            createdAt
+            isDraft
+            headRefName
+            baseRefName
+            author { login }
+            closingIssuesReferences(first: 20) { nodes { number } }
+            commits(last: 30) {
+              nodes {
+                commit {
+                  oid
+                  messageHeadline
+                  messageBody
+                  statusCheckRollup { state }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+# "#40" as a reference, not "/issues/40", "#401" or "text#40".
+MENTION = re.compile(r"(?<![A-Za-z0-9_/\-#])#(\d+)(?!\d)")
+
+
+@dataclass(frozen=True)
+class Issue:
+    repo: str
+    number: int
+    title: str
+    url: str
+    created_at: str
+    author: str
+    labels: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    repo: str
+    number: int
+    title: str
+    url: str
+    head: str
+    base: str
+    author: str
+    created_at: str
+    head_sha: str
+    rollup: str
+    closes: tuple[int, ...]
+    mentions: tuple[int, ...]
+    fix_commits: int
+    draft: bool
+
+
+@dataclass(frozen=True)
+class Target:
+    kind: str  # "issue" or "pr"
+    repo: str
+    number: int
+    title: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Excluded:
+    kind: str
+    repo: str
+    number: int
+    title: str
+    reason: str
+
+
+@dataclass
+class Sweep:
+    date: str
+    repos: list[str]
+    issues: list[Issue]
+    prs: list[PullRequest]
+    targets: list[Target]
+    excluded: list[Excluded]
+
+    @property
+    def issue_targets(self) -> list[Target]:
+        return [t for t in self.targets if t.kind == "issue"]
+
+    @property
+    def pr_targets(self) -> list[Target]:
+        return [t for t in self.targets if t.kind == "pr"]
+
+    def issue(self, repo: str, number: int) -> Issue:
+        return next(i for i in self.issues if i.repo == repo and i.number == number)
+
+    def pr(self, repo: str, number: int) -> PullRequest:
+        return next(p for p in self.prs if p.repo == repo and p.number == number)
+
+
+def local_date() -> str:
+    """Today's date in the machine's local timezone."""
+    return dt.datetime.now().astimezone().date().isoformat()
+
+
+def fetch_owner_repos(owner: str = OWNER) -> list[dict]:
+    """Fetch every repository node of the owner, following pagination."""
+    nodes: list[dict] = []
+    cursor: str | None = None
+    while True:
+        data = graphql(QUERY, {"owner": owner, "cursor": cursor})
+        repositories = data["user"]["repositories"]
+        nodes.extend(repositories["nodes"])
+        if not repositories["pageInfo"]["hasNextPage"]:
+            return nodes
+        cursor = repositories["pageInfo"]["endCursor"]
+
+
+def _issue_from_node(repo: str, node: dict) -> Issue:
+    author = node.get("author") or {}
+    labels = node.get("labels") or {}
+    return Issue(
+        repo=repo,
+        number=node["number"],
+        title=node.get("title") or "",
+        url=node.get("url") or f"{BASE_URL}/{repo}/issues/{node['number']}",
+        created_at=node.get("createdAt") or "",
+        author=author.get("login") or "",
+        labels=tuple(sorted(label["name"] for label in labels.get("nodes", []) if label.get("name"))),
+    )
+
+
+def _pr_from_node(repo: str, node: dict) -> PullRequest:
+    author = node.get("author") or {}
+    number = node["number"]
+    text = f"{node.get('title') or ''}\n{node.get('body') or ''}"
+    closes = tuple(
+        ref["number"] for ref in (node.get("closingIssuesReferences") or {}).get("nodes", [])
+        if ref.get("number") is not None
+    )
+    mentions = tuple(dict.fromkeys(int(m) for m in MENTION.findall(text)))
+    commits = (node.get("commits") or {}).get("nodes", [])
+    trailer = re.compile(rf"^{FIX_TRAILER}:\s*{re.escape(repo)}#{number}\s*$", re.MULTILINE | re.IGNORECASE)
+    fix_commits = sum(
+        1 for c in commits
+        if trailer.search(f"{c['commit'].get('messageHeadline') or ''}\n{c['commit'].get('messageBody') or ''}")
+    )
+    head = commits[-1]["commit"] if commits else {}
+    rollup = (head.get("statusCheckRollup") or {}).get("state") or ""
+    return PullRequest(
+        repo=repo,
+        number=number,
+        title=node.get("title") or "",
+        url=node.get("url") or f"{BASE_URL}/{repo}/pull/{number}",
+        head=node.get("headRefName") or "",
+        base=node.get("baseRefName") or "",
+        author=author.get("login") or "",
+        created_at=node.get("createdAt") or "",
+        head_sha=head.get("oid") or "",
+        rollup=rollup,
+        closes=closes,
+        mentions=mentions,
+        fix_commits=fix_commits,
+        draft=bool(node.get("isDraft")),
+    )
+
+
+def parse_nodes(nodes: list[dict], repo_names: list[str]) -> tuple[list[Issue], list[PullRequest]]:
+    """Turn repository nodes into issues and pull requests of the listed repos."""
+    listed = {name.lower() for name in repo_names}
+    issues: list[Issue] = []
+    prs: list[PullRequest] = []
+    for node in nodes:
+        name = node.get("name") or ""
+        if name.lower() not in listed or node.get("isArchived"):
+            continue
+        for issue_node in (node.get("issues") or {}).get("nodes", []):
+            issues.append(_issue_from_node(name, issue_node))
+        for pr_node in (node.get("pullRequests") or {}).get("nodes", []):
+            prs.append(_pr_from_node(name, pr_node))
+    return issues, prs
+
+
+def issue_is_covered(issue: Issue, prs: list[PullRequest]) -> bool:
+    """True when an open pull request of the same repository closes or mentions the issue."""
+    return any(
+        pr.repo == issue.repo and (issue.number in pr.closes or issue.number in pr.mentions)
+        for pr in prs
+    )
+
+
+def _sort_key(item: Issue | PullRequest) -> tuple:
+    return (item.created_at, item.repo.lower(), item.number)
+
+
+def build_sweep(
+    issues: list[Issue],
+    prs: list[PullRequest],
+    *,
+    repos: list[str],
+    date: str,
+    issue_cap: int = ISSUE_CAP,
+    pr_cap: int = PR_CAP,
+    fix_limit: int = FIX_ATTEMPT_LIMIT,
+    exclude_labels: frozenset[str] = EXCLUDE_LABELS,
+    allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
+) -> Sweep:
+    """Apply the sweep's rules and pick what this run works on."""
+    targets: list[Target] = []
+    excluded: list[Excluded] = []
+    selected = 0
+    for issue in sorted(issues, key=_sort_key):
+        hit = sorted(set(issue.labels) & set(exclude_labels))
+        if hit:
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
+                                     f"除外ラベル: {', '.join(hit)}"))
+        elif issue_is_covered(issue, prs):
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title, "参照する open PR あり"))
+        elif selected >= issue_cap:
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
+                                     f"1 回の上限 ({issue_cap} 件) を超えたため翌日へ"))
+        else:
+            selected += 1
+            targets.append(Target("issue", issue.repo, issue.number, issue.title, issue.url))
+    selected = 0
+    failing = [pr for pr in prs
+               if pr.author in allowed_authors and pr.rollup in FAILING_ROLLUP_STATES]
+    for pr in sorted(failing, key=_sort_key):
+        if pr.draft:
+            excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, "draft"))
+        elif pr.fix_commits >= fix_limit:
+            excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, f"修正回数の上限 ({fix_limit} 回) に到達"))
+        elif selected >= pr_cap:
+            excluded.append(Excluded("pr", pr.repo, pr.number, pr.title,
+                                     f"1 回の上限 ({pr_cap} 件) を超えたため翌日へ"))
+        else:
+            selected += 1
+            targets.append(Target("pr", pr.repo, pr.number, pr.title, pr.url))
+    return Sweep(
+        date=date,
+        repos=sorted(repos),
+        issues=issues,
+        prs=prs,
+        targets=targets,
+        excluded=excluded,
+    )
+
+
+def collect(readme: str, *, date: str | None = None) -> Sweep:
+    """Read the hub-me README and GitHub, and decide today's targets."""
+    names = parse_repo_table(readme)
+    nodes = fetch_owner_repos()
+    issues, prs = parse_nodes(nodes, names)
+    return build_sweep(issues, prs, repos=names, date=date or local_date())
