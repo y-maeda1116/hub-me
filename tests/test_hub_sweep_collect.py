@@ -79,30 +79,30 @@ def pr_node(n, *, body="", closes=(), commits=None, author="y-maeda1116", draft=
     }
 
 
-def cross_ref(number, state, head):
-    return {"source": {"number": number, "state": state, "headRefName": head}}
+def closed_pr(head, *, author="y-maeda1116", cross_repo=False, number=7):
+    return {"number": number, "headRefName": head, "isCrossRepository": cross_repo,
+            "author": {"login": author}}
 
 
-def repo_node(name="alpha", *, archived=False, issues=(), prs=()):
-    """issues: (number, labels) or (number, labels, cross-referenced pull requests)."""
-    issue_nodes = []
-    for entry in issues:
-        n, labels = entry[0], entry[1]
-        refs = entry[2] if len(entry) > 2 else ()
-        issue_nodes.append({
-            "number": n,
-            "title": f"issue {n}",
-            "url": f"{BASE}/{name}/issues/{n}",
-            "createdAt": "2026-11-01T00:00:00Z",
-            "author": {"login": "y-maeda1116"},
-            "labels": {"nodes": [{"name": label} for label in labels]},
-            "timelineItems": {"nodes": list(refs)},
-        })
+def repo_node(name="alpha", *, archived=False, issues=(), prs=(), closed_prs=()):
     return {
         "name": name,
         "isArchived": archived,
-        "issues": {"nodes": issue_nodes},
+        "issues": {
+            "nodes": [
+                {
+                    "number": n,
+                    "title": f"issue {n}",
+                    "url": f"{BASE}/{name}/issues/{n}",
+                    "createdAt": "2026-11-01T00:00:00Z",
+                    "author": {"login": "y-maeda1116"},
+                    "labels": {"nodes": [{"name": label} for label in labels]},
+                }
+                for n, labels in issues
+            ]
+        },
         "pullRequests": {"nodes": list(prs)},
+        "closedPullRequests": {"nodes": list(closed_prs)},
     }
 
 
@@ -231,14 +231,26 @@ class TestParseNodes(unittest.TestCase):
         self.assertEqual(prs[0].mentions, (40, 41))
 
     def test_auto_rejected_pr_detected(self):
-        nodes = [repo_node(issues=[
-            (40, (), [cross_ref(7, "CLOSED", "auto/issue-40-fix"), cross_ref(9, "CLOSED", "feat/manual")]),
-            (41, (), [cross_ref(8, "MERGED", "auto/issue-41-y")]),
-            (42, (), [cross_ref(7, "CLOSED", "auto/issue-40-fix")]),
-        ])]
-        issues, _ = parse_nodes(nodes, ["alpha"])
+        # Only a closed, unmerged pull request from this repository, opened by
+        # an allowed author on a sweep branch, counts as the maintainer's "no".
+        node = repo_node(
+            issues=[(40, ()), (41, ()), (42, ()), (43, ()), (44, ())],
+            closed_prs=[
+                closed_pr("auto/issue-40-fix"),
+                closed_pr("auto/issue-41-x", author="stranger", cross_repo=True),
+                closed_pr("auto/issue-42-x", author="stranger"),
+                closed_pr("auto/issue-43-x", author="dependabot[bot]"),
+                closed_pr("feat/manual"),
+            ],
+        )
+        issues, _ = parse_nodes([node], ["alpha"])
         self.assertEqual([(i.number, i.auto_rejected) for i in issues],
-                         [(40, True), (41, False), (42, False)])
+                         [(40, True), (41, False), (42, False), (43, True), (44, False)])
+
+    def test_auto_rejected_only_for_allowed_authors(self):
+        node = repo_node(issues=[(40, ())], closed_prs=[closed_pr("auto/issue-40-x", author="dependabot[bot]")])
+        issues, _ = parse_nodes([node], ["alpha"], allowed_authors=frozenset({"y-maeda1116"}))
+        self.assertFalse(issues[0].auto_rejected)
 
     def test_long_digit_run_does_not_crash(self):
         body = "see #" + "9" * 5000 + " and #40"

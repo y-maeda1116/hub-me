@@ -19,9 +19,9 @@ from .repos import parse_repo_table
 
 BASE_URL = f"https://github.com/{OWNER}"
 
-# Node budgets: GitHub caps a query at 500,000 possible nodes, so the
-# nested `first`/`last` sizes here add up to about 411,000. Raise one and
-# the query is rejected as a whole.
+# Node budgets: GitHub caps a query at 500,000 possible nodes, so the nested
+# `first` sizes here add up to about 361,000. Raise one and the query is
+# rejected as a whole.
 QUERY = """
 query($owner: String!, $cursor: String) {
   user(login: $owner) {
@@ -39,14 +39,10 @@ query($owner: String!, $cursor: String) {
             createdAt
             author { login }
             labels(first: 20) { nodes { name } }
-            timelineItems(last: 10, itemTypes: [CROSS_REFERENCED_EVENT]) {
-              nodes {
-                ... on CrossReferencedEvent {
-                  source { ... on PullRequest { number state headRefName } }
-                }
-              }
-            }
           }
+        }
+        closedPullRequests: pullRequests(states: CLOSED, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
+          nodes { number headRefName isCrossRepository author { login } }
         }
         pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
           totalCount
@@ -82,6 +78,7 @@ query($owner: String!, $cursor: String) {
 # "#40" as a reference, not "/issues/40", "#401" or "text#40". At most nine
 # digits: GitHub numbers are far below that, and a longer run must not reach int().
 MENTION = re.compile(r"(?<![A-Za-z0-9_/\-#])#([0-9]{1,9})(?![0-9])")
+AUTO_BRANCH = re.compile(rf"^{re.escape(BRANCH_PREFIX)}(\d+)-")
 
 
 @dataclass(frozen=True)
@@ -174,22 +171,24 @@ def fetch_owner_repos(owner: str = OWNER) -> list[dict]:
         cursor = repositories["pageInfo"]["endCursor"]
 
 
-def _auto_rejected(repo: str, number: int, node: dict) -> bool:
-    """True when a pull request from an earlier sweep was closed without merging.
+def _rejected_issues(node: dict, allowed_authors: frozenset[str]) -> set[int]:
+    """Issue numbers whose sweep pull request was closed without a merge.
 
     That is how the maintainer says "no" to an automated change, so the issue
-    is left alone from then on.
+    is left alone from then on. Only a pull request from a branch of this
+    repository, opened by an allowed author, counts: a stranger's fork branch
+    with a similar name must not be able to switch the sweep off.
     """
-    prefix = f"{BRANCH_PREFIX}{number}-"
-    events = (node.get("timelineItems") or {}).get("nodes", [])
-    return any(
-        (event.get("source") or {}).get("state") == "CLOSED"
-        and str((event.get("source") or {}).get("headRefName") or "").startswith(prefix)
-        for event in events
-    )
+    rejected: set[int] = set()
+    for pr in (node.get("closedPullRequests") or {}).get("nodes", []):
+        author = (pr.get("author") or {}).get("login") or ""
+        match = AUTO_BRANCH.match(pr.get("headRefName") or "")
+        if match and not pr.get("isCrossRepository") and author in allowed_authors:
+            rejected.add(int(match.group(1)))
+    return rejected
 
 
-def _issue_from_node(repo: str, node: dict) -> Issue:
+def _issue_from_node(repo: str, node: dict, rejected: set[int]) -> Issue:
     author = node.get("author") or {}
     labels = node.get("labels") or {}
     return Issue(
@@ -200,7 +199,7 @@ def _issue_from_node(repo: str, node: dict) -> Issue:
         created_at=node.get("createdAt") or "",
         author=author.get("login") or "",
         labels=tuple(sorted(label["name"] for label in labels.get("nodes", []) if label.get("name"))),
-        auto_rejected=_auto_rejected(repo, node["number"], node),
+        auto_rejected=node["number"] in rejected,
     )
 
 
@@ -239,7 +238,12 @@ def _pr_from_node(repo: str, node: dict) -> PullRequest:
     )
 
 
-def parse_nodes(nodes: list[dict], repo_names: list[str]) -> tuple[list[Issue], list[PullRequest]]:
+def parse_nodes(
+    nodes: list[dict],
+    repo_names: list[str],
+    *,
+    allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
+) -> tuple[list[Issue], list[PullRequest]]:
     """Turn repository nodes into issues and pull requests of the listed repos."""
     listed = {name.lower() for name in repo_names}
     issues: list[Issue] = []
@@ -248,8 +252,9 @@ def parse_nodes(nodes: list[dict], repo_names: list[str]) -> tuple[list[Issue], 
         name = node.get("name") or ""
         if name.lower() not in listed or node.get("isArchived"):
             continue
+        rejected = _rejected_issues(node, allowed_authors)
         for issue_node in (node.get("issues") or {}).get("nodes", []):
-            issues.append(_issue_from_node(name, issue_node))
+            issues.append(_issue_from_node(name, issue_node, rejected))
         for pr_node in (node.get("pullRequests") or {}).get("nodes", []):
             prs.append(_pr_from_node(name, pr_node))
     return issues, prs
