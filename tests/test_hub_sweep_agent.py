@@ -1,0 +1,218 @@
+"""Tests for hub_sweep agent module."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+
+from hub_sweep import agent
+from hub_sweep.agent import (
+    AgentResult,
+    build_command,
+    parse_result,
+    render_prompt,
+    run_agent,
+    select_task_block,
+    write_settings,
+)
+
+PACKAGE_DIR = Path(agent.__file__).resolve().parent
+
+DONE = {
+    "status": "done",
+    "summary": "未ガードの require をガードしました。",
+    "tests": ["npm test"],
+    "commit_subject": "fix: guard require in browser",
+    "commit_body": "",
+    "pr_title": "kanji-puzzle.js をブラウザで動くようにする",
+    "pr_body": "変更内容。",
+}
+
+
+def write_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+class FakeProc:
+    def __init__(self, *, stdout="", stderr="", timeout=False):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timeout = timeout
+        self.pid = 4242
+        self.input_text = None
+        self.kwargs = None
+
+    def communicate(self, input=None, timeout=None):
+        if self.timeout:
+            self.timeout = False  # the real communicate() raises only once
+            raise subprocess.TimeoutExpired(cmd="agent", timeout=timeout)
+        self.input_text = input
+        return self.stdout, self.stderr
+
+
+def fake_popen(proc):
+    def popen(argv, **kwargs):
+        proc.kwargs = kwargs
+        return proc
+    return popen
+
+
+class TestPrompt(unittest.TestCase):
+    def test_render_prompt_fills_values(self):
+        self.assertEqual(render_prompt("対象: {{repo}}#{{number}}", {"repo": "alpha", "number": "12"}),
+                         "対象: alpha#12")
+
+    def test_render_prompt_unfilled_placeholder_raises(self):
+        with self.assertRaises(ValueError):
+            render_prompt("対象: {{repo}}", {"number": "12"})
+
+    def test_select_task_block_keeps_only_the_chosen_block(self):
+        template = "前<!-- task:issue -->\nissue 向け\n<!-- /task:issue -->\n中\n<!-- task:pr -->\npr 向け\n<!-- /task:pr -->\n後"
+        self.assertEqual(select_task_block(template, "issue"), "前issue 向け\n中\n後")
+        self.assertEqual(select_task_block(template, "pr"), "前中\npr 向け\n後")
+
+    def test_shipped_prompt_renders_for_both_kinds(self):
+        template = (PACKAGE_DIR / "prompt.md").read_text(encoding="utf-8")
+        values = {
+            "kind_label": "ラベル", "repo": "alpha", "number": "12", "title": "題名", "url": "https://example.test",
+            "start_point": "起点", "failed_checks": "build", "result_path": "/tmp/result.json",
+            "head": "pr-12", "head_sha": "a" * 40,
+        }
+        for kind in ("issue", "pr"):
+            prompt = render_prompt(select_task_block(template, kind), values)
+            self.assertNotIn("{{", prompt)
+            self.assertIn("無人", prompt)
+            self.assertIn("git push", prompt)
+
+
+class TestBuildCommand(unittest.TestCase):
+    def test_builds_command_with_auto_mode(self):
+        argv = build_command(command=("cc-cloud",), max_turns=150, settings=Path("/tmp/settings.json"))
+        self.assertEqual(argv, [
+            "cc-cloud", "-p",
+            "--permission-mode", "auto",
+            "--strict-mcp-config",
+            "--max-turns", "150",
+            "--output-format", "json",
+            "--settings", "/tmp/settings.json",
+        ])
+
+
+class TestParseResult(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.path = self.tmp / "result.json"
+
+    def test_parse_done(self):
+        write_json(self.path, DONE)
+        result = parse_result(self.path)
+        self.assertEqual(result.status, "done")
+        self.assertEqual(result.tests, ("npm test",))
+        self.assertEqual(result.commit_subject, "fix: guard require in browser")
+        self.assertEqual(result.pr_title, DONE["pr_title"])
+
+    def test_parse_result_missing_file(self):
+        result = parse_result(self.path)
+        self.assertEqual(result.status, "error")
+        self.assertIn("結果ファイル", result.detail)
+
+    def test_invalid_json_is_error(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        result = parse_result(self.path)
+        self.assertEqual(result.status, "error")
+
+    def test_skipped_requires_reason(self):
+        write_json(self.path, {"status": "skipped", "summary": "方針が未決"})
+        self.assertEqual(parse_result(self.path).status, "error")
+        write_json(self.path, {"status": "skipped", "summary": "方針が未決", "reason": "実装内容を確定できない"})
+        result = parse_result(self.path)
+        self.assertEqual((result.status, result.reason), ("skipped", "実装内容を確定できない"))
+
+    def test_done_without_tests_is_error(self):
+        write_json(self.path, {**DONE, "tests": []})
+        self.assertEqual(parse_result(self.path).status, "error")
+
+    def test_unknown_status_is_error(self):
+        write_json(self.path, {"status": "finished"})
+        self.assertEqual(parse_result(self.path).status, "error")
+
+    def test_lists_are_coerced_to_strings(self):
+        write_json(self.path, {**DONE, "tests": ["npm test", 42]})
+        self.assertEqual(parse_result(self.path).tests, ("npm test", "42"))
+
+
+class TestRunAgent(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.worktree = self.tmp / "work"
+        self.result = self.tmp / "result.json"
+        self.settings = self.tmp / "settings.json"
+        self.raw = json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                               "session_id": "sess-1", "result": "done"})
+
+    def run_it(self, proc):
+        return run_agent(worktree=self.worktree, prompt="依頼文", settings=self.settings,
+                         result_path=self.result, timeout=60, popen=fake_popen(proc))
+
+    def test_returns_result_written_by_agent(self):
+        write_json(self.result, DONE)
+        result, raw = self.run_it(FakeProc(stdout=self.raw))
+        self.assertEqual(result.status, "done")
+        self.assertEqual(result.session_id, "sess-1")
+        self.assertEqual(raw["session_id"], "sess-1")
+
+    def test_prompt_is_passed_on_stdin_in_the_worktree(self):
+        write_json(self.result, DONE)
+        proc = FakeProc(stdout=self.raw)
+        self.run_it(proc)
+        self.assertEqual(proc.input_text, "依頼文")
+        self.assertEqual(proc.kwargs["cwd"], self.worktree)
+        self.assertTrue(proc.kwargs["start_new_session"])
+
+    def test_timeout_is_reported_as_error(self):
+        with patch("hub_sweep.agent.os.killpg") as killpg:
+            result, raw = self.run_it(FakeProc(timeout=True))
+        self.assertEqual(result.status, "error")
+        self.assertIn("終了しませんでした", result.detail)
+        killpg.assert_called_once_with(4242, agent.signal.SIGKILL)
+        self.assertIsNone(raw)
+
+    def test_turn_limit_without_result_is_error(self):
+        raw = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        result, _ = self.run_it(FakeProc(stdout=raw))
+        self.assertEqual(result.status, "error")
+        self.assertIn("上限", result.detail)
+
+    def test_unreadable_output_is_error(self):
+        result, raw = self.run_it(FakeProc(stdout="", stderr="command not found"))
+        self.assertEqual(result.status, "error")
+        self.assertIn("command not found", result.detail)
+        self.assertIsNone(raw)
+
+
+class TestWriteSettings(unittest.TestCase):
+    def test_hook_uses_absolute_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            settings = write_settings(PACKAGE_DIR, out, python="/usr/bin/python3")
+            data = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(settings, out / "agent-settings.json")
+        self.assertIn("Bash(git push:*)", data["permissions"]["deny"])
+        self.assertIn("Bash(gh pr merge:*)", data["permissions"]["deny"])
+        hooks = data["hooks"]["PreToolUse"]
+        command = hooks[0]["hooks"][0]["command"]
+        self.assertIn('"/usr/bin/python3"', command)
+        self.assertIn(f'"{PACKAGE_DIR / "guard.py"}"', command)
+        self.assertNotIn("Bash(gh run:*)", data["permissions"]["deny"])
+
+
+if __name__ == "__main__":
+    unittest.main()
