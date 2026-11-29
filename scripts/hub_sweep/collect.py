@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from .config import (
     ALLOWED_PR_AUTHORS,
+    BRANCH_PREFIX,
     EXCLUDE_LABELS,
     FAILING_ROLLUP_STATES,
     FIX_ATTEMPT_LIMIT,
@@ -18,6 +19,9 @@ from .repos import parse_repo_table
 
 BASE_URL = f"https://github.com/{OWNER}"
 
+# Node budgets: GitHub caps a query at 500,000 possible nodes, so the
+# nested `first`/`last` sizes here add up to about 411,000. Raise one and
+# the query is rejected as a whole.
 QUERY = """
 query($owner: String!, $cursor: String) {
   user(login: $owner) {
@@ -35,6 +39,13 @@ query($owner: String!, $cursor: String) {
             createdAt
             author { login }
             labels(first: 20) { nodes { name } }
+            timelineItems(last: 10, itemTypes: [CROSS_REFERENCED_EVENT]) {
+              nodes {
+                ... on CrossReferencedEvent {
+                  source { ... on PullRequest { number state headRefName } }
+                }
+              }
+            }
           }
         }
         pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -82,6 +93,7 @@ class Issue:
     created_at: str
     author: str
     labels: tuple[str, ...]
+    auto_rejected: bool = False  # a sweep PR for this issue was closed without a merge
 
 
 @dataclass(frozen=True)
@@ -162,6 +174,21 @@ def fetch_owner_repos(owner: str = OWNER) -> list[dict]:
         cursor = repositories["pageInfo"]["endCursor"]
 
 
+def _auto_rejected(repo: str, number: int, node: dict) -> bool:
+    """True when a pull request from an earlier sweep was closed without merging.
+
+    That is how the maintainer says "no" to an automated change, so the issue
+    is left alone from then on.
+    """
+    prefix = f"{BRANCH_PREFIX}{number}-"
+    events = (node.get("timelineItems") or {}).get("nodes", [])
+    return any(
+        (event.get("source") or {}).get("state") == "CLOSED"
+        and str((event.get("source") or {}).get("headRefName") or "").startswith(prefix)
+        for event in events
+    )
+
+
 def _issue_from_node(repo: str, node: dict) -> Issue:
     author = node.get("author") or {}
     labels = node.get("labels") or {}
@@ -173,6 +200,7 @@ def _issue_from_node(repo: str, node: dict) -> Issue:
         created_at=node.get("createdAt") or "",
         author=author.get("login") or "",
         labels=tuple(sorted(label["name"] for label in labels.get("nodes", []) if label.get("name"))),
+        auto_rejected=_auto_rejected(repo, node["number"], node),
     )
 
 
@@ -282,6 +310,9 @@ def build_sweep(
         if hit:
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
                                      f"除外ラベル: {', '.join(hit)}"))
+        elif issue.auto_rejected:
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
+                                     "前回の自動 PR が merge されずに close されています"))
         elif covering:
             numbers = ", ".join(f"#{pr.number}" for pr in covering[:3])
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,

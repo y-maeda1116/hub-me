@@ -19,7 +19,7 @@ from hub_sweep.collect import (
 BASE = "https://github.com/y-maeda1116"
 
 
-def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=()):
+def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=(), auto_rejected=False):
     return Issue(
         repo=repo,
         number=n,
@@ -28,6 +28,7 @@ def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=()):
         created_at=created,
         author="y-maeda1116",
         labels=tuple(labels),
+        auto_rejected=auto_rejected,
     )
 
 
@@ -78,23 +79,29 @@ def pr_node(n, *, body="", closes=(), commits=None, author="y-maeda1116", draft=
     }
 
 
+def cross_ref(number, state, head):
+    return {"source": {"number": number, "state": state, "headRefName": head}}
+
+
 def repo_node(name="alpha", *, archived=False, issues=(), prs=()):
+    """issues: (number, labels) or (number, labels, cross-referenced pull requests)."""
+    issue_nodes = []
+    for entry in issues:
+        n, labels = entry[0], entry[1]
+        refs = entry[2] if len(entry) > 2 else ()
+        issue_nodes.append({
+            "number": n,
+            "title": f"issue {n}",
+            "url": f"{BASE}/{name}/issues/{n}",
+            "createdAt": "2026-11-01T00:00:00Z",
+            "author": {"login": "y-maeda1116"},
+            "labels": {"nodes": [{"name": label} for label in labels]},
+            "timelineItems": {"nodes": list(refs)},
+        })
     return {
         "name": name,
         "isArchived": archived,
-        "issues": {
-            "nodes": [
-                {
-                    "number": n,
-                    "title": f"issue {n}",
-                    "url": f"{BASE}/{name}/issues/{n}",
-                    "createdAt": "2026-11-01T00:00:00Z",
-                    "author": {"login": "y-maeda1116"},
-                    "labels": {"nodes": [{"name": label} for label in labels]},
-                }
-                for n, labels in issues
-            ]
-        },
+        "issues": {"nodes": issue_nodes},
         "pullRequests": {"nodes": list(prs)},
     }
 
@@ -146,6 +153,11 @@ class TestBuildSweep(unittest.TestCase):
     def test_covered_reason_names_pr(self):
         sweep = build_sweep([issue(40)], [pr(11, closes=(40,))], repos=["alpha"], date=self.date)
         self.assertEqual(sweep.excluded[0].reason, "参照する open PR あり: #11")
+
+    def test_auto_rejected_issue_excluded(self):
+        sweep = build_sweep([issue(40, auto_rejected=True)], [], repos=["alpha"], date=self.date)
+        self.assertEqual(sweep.targets, [])
+        self.assertEqual(sweep.excluded[0].reason, "前回の自動 PR が merge されずに close されています")
 
     def test_covered_issue_excluded(self):
         sweep = build_sweep([issue(40), issue(41)], [pr(10, closes=(40,))],
@@ -217,6 +229,16 @@ class TestParseNodes(unittest.TestCase):
         _, prs = parse_nodes([repo_node(prs=[node])], ["alpha"])
         self.assertEqual(prs[0].closes, (40,))
         self.assertEqual(prs[0].mentions, (40, 41))
+
+    def test_auto_rejected_pr_detected(self):
+        nodes = [repo_node(issues=[
+            (40, (), [cross_ref(7, "CLOSED", "auto/issue-40-fix"), cross_ref(9, "CLOSED", "feat/manual")]),
+            (41, (), [cross_ref(8, "MERGED", "auto/issue-41-y")]),
+            (42, (), [cross_ref(7, "CLOSED", "auto/issue-40-fix")]),
+        ])]
+        issues, _ = parse_nodes(nodes, ["alpha"])
+        self.assertEqual([(i.number, i.auto_rejected) for i in issues],
+                         [(40, True), (41, False), (42, False)])
 
     def test_long_digit_run_does_not_crash(self):
         body = "see #" + "9" * 5000 + " and #40"
