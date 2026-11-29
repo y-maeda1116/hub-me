@@ -135,11 +135,23 @@ class TestBuildSweep(unittest.TestCase):
         self.assertTrue(issue_is_covered(issue(40), [close_it]))
         self.assertFalse(issue_is_covered(issue(40), [mention_other]))
 
+    def test_mention_by_other_author_does_not_cover(self):
+        stranger = pr(10, author="stranger", mentions=(40,))
+        self.assertFalse(issue_is_covered(issue(40), [stranger]))
+
+    def test_closing_reference_from_any_author_covers(self):
+        stranger = pr(10, author="stranger", closes=(40,))
+        self.assertTrue(issue_is_covered(issue(40), [stranger]))
+
+    def test_covered_reason_names_pr(self):
+        sweep = build_sweep([issue(40)], [pr(11, closes=(40,))], repos=["alpha"], date=self.date)
+        self.assertEqual(sweep.excluded[0].reason, "参照する open PR あり: #11")
+
     def test_covered_issue_excluded(self):
         sweep = build_sweep([issue(40), issue(41)], [pr(10, closes=(40,))],
                             repos=["alpha"], date=self.date)
         self.assertEqual([t.number for t in sweep.issue_targets], [41])
-        self.assertEqual(sweep.excluded[0].reason, "参照する open PR あり")
+        self.assertEqual(sweep.excluded[0].reason, "参照する open PR あり: #10")
 
     def test_pr_by_other_author_ignored(self):
         sweep = build_sweep([], [pr(10, author="stranger")], repos=["alpha"], date=self.date)
@@ -205,6 +217,11 @@ class TestParseNodes(unittest.TestCase):
         _, prs = parse_nodes([repo_node(prs=[node])], ["alpha"])
         self.assertEqual(prs[0].closes, (40,))
         self.assertEqual(prs[0].mentions, (40, 41))
+
+    def test_long_digit_run_does_not_crash(self):
+        body = "see #" + "9" * 5000 + " and #40"
+        _, prs = parse_nodes([repo_node(prs=[pr_node(12, body=body)])], ["alpha"])
+        self.assertEqual(prs[0].mentions, (40,))
 
     def test_archived_and_unlisted_repos_ignored(self):
         nodes = [

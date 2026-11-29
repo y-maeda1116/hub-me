@@ -68,8 +68,9 @@ query($owner: String!, $cursor: String) {
 }
 """
 
-# "#40" as a reference, not "/issues/40", "#401" or "text#40".
-MENTION = re.compile(r"(?<![A-Za-z0-9_/\-#])#(\d+)(?!\d)")
+# "#40" as a reference, not "/issues/40", "#401" or "text#40". At most nine
+# digits: GitHub numbers are far below that, and a longer run must not reach int().
+MENTION = re.compile(r"(?<![A-Za-z0-9_/\-#])#([0-9]{1,9})(?![0-9])")
 
 
 @dataclass(frozen=True)
@@ -226,12 +227,33 @@ def parse_nodes(nodes: list[dict], repo_names: list[str]) -> tuple[list[Issue], 
     return issues, prs
 
 
-def issue_is_covered(issue: Issue, prs: list[PullRequest]) -> bool:
-    """True when an open pull request of the same repository closes or mentions the issue."""
-    return any(
-        pr.repo == issue.repo and (issue.number in pr.closes or issue.number in pr.mentions)
-        for pr in prs
-    )
+def covering_prs(
+    issue: Issue,
+    prs: list[PullRequest],
+    *,
+    allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
+) -> list[PullRequest]:
+    """Open pull requests of the same repository that already work on the issue.
+
+    A closing reference counts for any author: whoever opened it means to fix
+    the issue. A bare mention counts only for the allowed authors, so a third
+    party cannot silence the sweep by writing "#40" in a pull request body.
+    """
+    return [
+        pr for pr in prs
+        if pr.repo == issue.repo
+        and (issue.number in pr.closes or (pr.author in allowed_authors and issue.number in pr.mentions))
+    ]
+
+
+def issue_is_covered(
+    issue: Issue,
+    prs: list[PullRequest],
+    *,
+    allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
+) -> bool:
+    """True when covering_prs is not empty."""
+    return bool(covering_prs(issue, prs, allowed_authors=allowed_authors))
 
 
 def _sort_key(item: Issue | PullRequest) -> tuple:
@@ -256,11 +278,14 @@ def build_sweep(
     selected = 0
     for issue in sorted(issues, key=_sort_key):
         hit = sorted(set(issue.labels) & set(exclude_labels))
+        covering = covering_prs(issue, prs, allowed_authors=allowed_authors)
         if hit:
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
                                      f"除外ラベル: {', '.join(hit)}"))
-        elif issue_is_covered(issue, prs):
-            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title, "参照する open PR あり"))
+        elif covering:
+            numbers = ", ".join(f"#{pr.number}" for pr in covering[:3])
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
+                                     f"参照する open PR あり: {numbers}"))
         elif selected >= issue_cap:
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
                                      f"1 回の上限 ({issue_cap} 件) を超えたため翌日へ"))
