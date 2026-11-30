@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
+from .attempts import read_failures, record_failure
 from .collect import Sweep, Target, collect
 from .config import (
     RERUN_WAIT_SECONDS,
@@ -257,7 +258,7 @@ def _sweep(
     tick = clock or time.monotonic
     stamp = area.state / STAMP_NAME
     try:
-        sweep = collect(read_readme(), date=date)
+        sweep = collect(read_readme(), date=date, failures=read_failures(area.state))
     except Exception as exc:
         if not dry_run:
             write_stamp(stamp, date)
@@ -296,6 +297,10 @@ def _sweep(
         rows.append(outcome.row)
         if outcome.session_id:
             sessions[f"{target.repo}#{target.number}"] = outcome.session_id
+        if target.kind == "issue" and outcome.row.outcome == FAILED:
+            # A pull request has its fix limit counted on GitHub; an issue is
+            # counted here, so it cannot take a slot every day for good.
+            record_failure(area.state, target.repo, target.number)
     finished = started + dt.timedelta(seconds=max(0.0, tick() - first_tick))
     report = render_report(
         sweep=sweep, rows=rows, started_at=started, finished_at=finished,

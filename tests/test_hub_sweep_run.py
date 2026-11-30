@@ -17,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.agent import AgentResult
+from hub_sweep.attempts import read_failures, record_failure
 from hub_sweep.collect import Excluded, Issue, PullRequest, Sweep, Target
 from hub_sweep.config import RUN_DEADLINE_SECONDS, SweepPaths
 from hub_sweep.gh import GhError
@@ -463,6 +464,30 @@ class TestCmdRun(CmdRunCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.mocks["collect"].call_count, 1)
         self.assertEqual(read_stamp(self.stamp), "2026-11-30")
+
+    def test_an_issue_the_sweep_failed_on_is_counted(self):
+        self.mocks["process_target"].return_value = Outcome(Row("issue", "alpha", 40, "失敗", detail="x"))
+        self.run_cmd()
+        self.assertEqual(read_failures(self.area.state), {("alpha", 40): 1})
+
+    def test_recorded_failures_are_known_before_the_targets_are_chosen(self):
+        record_failure(self.area.state, "alpha", 40)
+        record_failure(self.area.state, "alpha", 40)
+        self.run_cmd()
+        self.assertEqual(self.mocks["collect"].call_args.kwargs["failures"], {("alpha", 40): 2})
+
+    def test_only_a_failed_issue_is_counted(self):
+        # A published pull request, a deferred target and a failing pull
+        # request (which has its own limit) are not.
+        self.run_cmd()
+        self.assertEqual(read_failures(self.area.state), {})
+        self.mocks["process_target"].side_effect = [
+            Outcome(Row("issue", "alpha", 40, "時間切れ")),
+            Outcome(Row("pr", "beta", 32, "失敗")),
+        ]
+        self.mocks["collect"].return_value = make_sweep([ISSUE, PR], prs=[PR_OBJ])
+        self.run_cmd(force=True)
+        self.assertEqual(read_failures(self.area.state), {})
 
     def test_a_sweep_that_is_already_running_is_not_started_twice(self):
         self.stamp.parent.mkdir(parents=True)

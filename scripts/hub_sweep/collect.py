@@ -1,6 +1,7 @@
 """Decide what the sweep works on: open issues and failing pull requests."""
 import datetime as dt
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .config import (
@@ -10,6 +11,7 @@ from .config import (
     FAILING_ROLLUP_STATES,
     FIX_ATTEMPT_LIMIT,
     FIX_TRAILER,
+    ISSUE_ATTEMPT_LIMIT,
     ISSUE_CAP,
     OWNER,
     PR_CAP,
@@ -305,10 +307,17 @@ def build_sweep(
     issue_cap: int = ISSUE_CAP,
     pr_cap: int = PR_CAP,
     fix_limit: int = FIX_ATTEMPT_LIMIT,
+    issue_limit: int = ISSUE_ATTEMPT_LIMIT,
+    issue_failures: Mapping[tuple[str, int], int] | None = None,
     exclude_labels: frozenset[str] = EXCLUDE_LABELS,
     allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
 ) -> Sweep:
-    """Apply the sweep's rules and pick what this run works on."""
+    """Apply the sweep's rules and pick what this run works on.
+
+    `issue_failures` is (repository in lower case, issue number) → sweeps that
+    failed on it (see attempts.py); an issue at `issue_limit` is left alone.
+    """
+    failures = issue_failures or {}
     targets: list[Target] = []
     excluded: list[Excluded] = []
     selected = 0
@@ -321,6 +330,12 @@ def build_sweep(
         elif issue.auto_rejected:
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
                                      "前回の自動 PR が merge されずに close されています"))
+        elif failures.get((issue.repo.lower(), issue.number), 0) >= issue_limit:
+            excluded.append(Excluded(
+                "issue", issue.repo, issue.number, issue.title,
+                f"失敗回数の上限 ({issue_limit} 回) に到達 "
+                f"(state/attempts/{issue.repo}-{issue.number} を消すと再挑戦します)",
+            ))
         elif covering:
             numbers = ", ".join(f"#{pr.number}" for pr in covering[:3])
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
@@ -361,9 +376,11 @@ def build_sweep(
     )
 
 
-def collect(readme: str, *, date: str | None = None) -> Sweep:
+def collect(
+    readme: str, *, date: str | None = None, failures: Mapping[tuple[str, int], int] | None = None
+) -> Sweep:
     """Read the hub-me README and GitHub, and decide today's targets."""
     names = parse_repo_table(readme)
     nodes = fetch_owner_repos()
     issues, prs = parse_nodes(nodes, names)
-    return build_sweep(issues, prs, repos=names, date=date or local_date())
+    return build_sweep(issues, prs, repos=names, date=date or local_date(), issue_failures=failures)

@@ -57,8 +57,16 @@ def write_issue_context(*, repo: str, number: int, out_dir: Path) -> Path:
         *_comments("コメント", issue.get("comments") or []),
     ]
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "issue.md").write_text("\n".join(lines), encoding="utf-8")
+    (out_dir / "issue.md").write_text(_capped("\n".join(lines)), encoding="utf-8")
     return out_dir
+
+
+def _capped(text: str) -> str:
+    """The start of `text` when it is longer than LOG_CAP. Anyone can open an
+    issue, and the agent reads this file whole."""
+    if len(text) <= LOG_CAP:
+        return text
+    return text[:LOG_CAP] + "\n\n(長いためここまでを切り詰めました)\n"
 
 
 def _checks(repo: str, number: int) -> list[Check]:

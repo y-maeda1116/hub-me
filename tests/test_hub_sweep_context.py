@@ -66,6 +66,21 @@ class TestIssueContext(ContextCase):
             ["issue", "view", "40", "-R", "y-maeda1116/alpha", "--json", ISSUE_FIELDS]
         )
 
+    @patch("hub_sweep.context.gh_json")
+    def test_huge_issue_is_cut_to_a_size_the_agent_can_read(self, gj):
+        # Anyone can open an issue, and an issue has no size limit worth the name.
+        gj.return_value = {
+            "number": 40, "title": "巨大", "body": "あ" * 400_000,
+            "author": {"login": "stranger"}, "createdAt": "2026-11-16T00:00:00Z", "labels": [],
+            "comments": [{"author": {"login": "stranger"}, "createdAt": "2026-11-17T00:00:00Z",
+                          "body": "い" * 400_000}] * 5,
+        }
+        ctx = write_issue_context(repo="alpha", number=40, out_dir=self.out)
+        text = (ctx / "issue.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(text), 300_200)
+        self.assertIn("#40 巨大", text)
+        self.assertIn("切り詰め", text)
+
 
 class TestPrContext(ContextCase):
     def write(self, failed_checks):

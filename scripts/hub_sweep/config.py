@@ -11,6 +11,9 @@ LAUNCHD_LABEL = "com.y-maeda1116.hub-sweep"
 ISSUE_CAP = 3
 PR_CAP = 3
 FIX_ATTEMPT_LIMIT = 2
+# Sweeps that may fail on one issue (the agent timed out, reported an error,
+# or produced nothing publishable) before it is left alone.
+ISSUE_ATTEMPT_LIMIT = 2
 EXCLUDE_LABELS = frozenset({"question", "wontfix", "invalid", "duplicate", "manual"})
 ALLOWED_PR_AUTHORS = frozenset({"y-maeda1116", "dependabot[bot]"})
 FAILING_ROLLUP_STATES = frozenset({"FAILURE", "ERROR"})

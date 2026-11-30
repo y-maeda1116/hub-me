@@ -161,6 +161,20 @@ class TestBuildSweep(unittest.TestCase):
         self.assertEqual(sweep.targets, [])
         self.assertEqual(sweep.excluded[0].reason, "前回の自動 PR が merge されずに close されています")
 
+    def test_issue_that_failed_too_often_no_longer_takes_a_slot(self):
+        # Three issues the agent can never finish would take all three slots
+        # every day, and nothing newer would be looked at.
+        sweep = build_sweep([issue(40), issue(41), issue(42), issue(43)], [], repos=["alpha"], date=self.date,
+                            issue_failures={("alpha", 40): 2, ("alpha", 41): 1})
+        self.assertEqual([t.number for t in sweep.targets], [41, 42, 43])
+        self.assertEqual(sweep.excluded[0].number, 40)
+        self.assertIn("失敗回数の上限 (2 回) に到達", sweep.excluded[0].reason)
+        self.assertIn("state/attempts/alpha-40", sweep.excluded[0].reason)
+
+    def test_failures_of_another_issue_do_not_count(self):
+        sweep = build_sweep([issue(40)], [], repos=["alpha"], date=self.date, issue_failures={("beta", 40): 5})
+        self.assertEqual([t.number for t in sweep.targets], [40])
+
     def test_covered_issue_excluded(self):
         sweep = build_sweep([issue(40), issue(41)], [pr(10, closes=(40,))],
                             repos=["alpha"], date=self.date)
@@ -326,6 +340,12 @@ class TestCollect(unittest.TestCase):
         self.assertEqual(sweep.date, "2026-11-30")
         self.assertEqual([(t.kind, t.repo, t.number) for t in sweep.targets],
                          [("issue", "alpha", 1), ("pr", "alpha", 10)])
+
+    @patch("hub_sweep.collect.fetch_owner_repos")
+    def test_recorded_failures_decide_before_the_cap(self, fetch):
+        fetch.return_value = [repo_node("alpha", issues=[(40, ()), (41, ())])]
+        sweep = collect(self.README, date="2026-11-30", failures={("alpha", 40): 2})
+        self.assertEqual([t.number for t in sweep.targets], [41])
 
     @patch("hub_sweep.collect.fetch_owner_repos")
     def test_broken_readme_raises_before_fetching(self, fetch):
