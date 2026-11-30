@@ -1,4 +1,4 @@
-"""Start the sweep from the command line: `run.py run` and `run.py doctor`.
+"""Start the sweep from the command line: `run.py run`, `doctor`, `install`, `uninstall`.
 
 launchd starts this file by path once a day at 9:00 (see launchd/install.sh).
 What a run does is in sweep.py and target.py; what leaves the machine is in
@@ -17,6 +17,7 @@ if __package__ in (None, ""):
 
 from hub_sweep.config import paths
 from hub_sweep.doctor import cmd_doctor
+from hub_sweep.schedule import cmd_install, cmd_uninstall
 from hub_sweep.sweep import LOG_NAME, cmd_run
 
 
@@ -43,9 +44,16 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--only", action="append", default=[], metavar="REPO#N",
                      help="対象をこの issue / PR だけに絞る (繰り返し指定可)")
     commands.add_parser("doctor", help="この Mac で巡回に必要なものを確認する")
+    install = commands.add_parser("install", help="launchd に毎日 9:00 の巡回を登録する")
+    install.add_argument("--print", action="store_true", help="登録せずに、ジョブ定義を表示する")
+    commands.add_parser("uninstall", help="launchd から登録を解除する")
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return cmd_doctor()
+    if args.command == "install":
+        return cmd_install(print_only=args.print)
+    if args.command == "uninstall":
+        return cmd_uninstall()
     setup_logging(paths().logs)
     return cmd_run(force=args.force, dry_run=args.dry_run, wait_ci=not args.no_wait_ci, only=args.only)
 

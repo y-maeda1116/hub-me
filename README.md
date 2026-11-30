@@ -59,3 +59,5 @@ Recently active in 6 repos — working with **TypeScript**, **Python**, **CSS**,
 ## Language Versions
 
 各リポジトリで利用している言語のバージョン一覧 → [docs/LANGUAGE-VERSIONS.md](docs/LANGUAGE-VERSIONS.md)
+
+毎日 9:00 に一覧を巡回する自動化 (hub-sweep) の手順 → [docs/HUB-SWEEP.md](docs/HUB-SWEEP.md)

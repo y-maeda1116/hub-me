@@ -1,0 +1,139 @@
+# hub-sweep 運用手順
+
+毎日 9:00 に [hub-me](../README.md) の一覧のリポジトリを巡回し、open な issue に PR を作り、
+CI が失敗している PR を直します。この Mac の launchd が起動します。**merge は必ず人が行います。**
+
+設計は `docs/superpowers/specs/2026-11-29-hub-sweep-design.md` にあります。
+
+## 1 回の巡回で起きること
+
+1. **収集** — README の一覧と GitHub API から対象を決めます (モデルは使いません)
+   - issue: open のもののうち、除外ラベル (`question` / `wontfix` / `invalid` / `duplicate` / `manual`)
+     がなく、参照する open PR がなく、前回の自動 PR が merge されずに close されていないもの。
+     古い順に 3 件まで
+   - 失敗 PR: 著人が `y-maeda1116` か `dependabot[bot]` で checks が失敗している open PR。
+     古い順に 3 件まで (draft と fork からの PR は除く)
+2. **再実行** — 失敗 PR の失敗ジョブを 1 回 re-run して待ちます。通れば flaky として記録するだけです
+3. **エージェント** — 対象 1 件ごとに `cc-cloud -p` (モデル `glm-5.3-flash`) を別セッションで走らせます。
+   作業ツリーでファイルを直し、テストを実行し、結果を JSON ファイルに書きます
+4. **公開** — 「完了し、テストを実行した」という結果だけを、スクリプトが 1 commit にまとめて
+   push し、PR を作ります (タイトルは `[auto] ` 始まり、本文に `Closes #番号`)
+5. **報告** — hub-me の issue「自動巡回レポート (hub-sweep)」に 1 コメント書きます。
+   対象がなかった日も 1 行書きます。巡回自体が失敗したときも失敗と書きます
+
+1 日に 1 回までです。開始から 4 時間を超えたら、残りの対象は翌日へ回します。
+
+## 前提を確認する
+
+```sh
+python3 scripts/hub_sweep/run.py doctor
+```
+
+Python、`gh` の認証、`cc-cloud`、git の user.name、作業領域、README の一覧、
+エージェントの起動 (実際に 1 回応答させます)、LaunchAgent の登録を表示します。
+全部が `[OK]` なら終了コード 0 です。
+
+## 手動で実行する
+
+hub-me の clone のルートから実行します (main と同じ版を使ってください)。
+
+```sh
+python3 scripts/hub_sweep/run.py run --dry-run              # 対象とレポート案を表示。何も書き込まない
+python3 scripts/hub_sweep/run.py run --force                # 今日分を今すぐ実行する
+python3 scripts/hub_sweep/run.py run --force --only リポジトリ名#番号   # その issue / PR だけ (--only は繰り返せる)
+python3 scripts/hub_sweep/run.py run --force --no-wait-ci   # push 後の CI 待ち (最大 20 分) を省く
+```
+
+- `--force` がないときは、今日まだ実行していなければ 9:00 以降に実行します
+- `--dry-run` と `--only` の指定ミスのときは、その日の「実行済み」の印を書きません。
+  それ以外は巡回の開始時に印を書くので、同じ日に 2 回は走りません
+- 終了コードは、0 (失敗した対象なし) / 1 (失敗した対象があるか、巡回自体が失敗) / 2 (`--only` の指定ミス)
+
+## launchd に登録する
+
+```sh
+scripts/hub_sweep/launchd/install.sh --print       # 登録せずにジョブ定義を表示する
+scripts/hub_sweep/launchd/install.sh               # 登録する
+scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョブ定義を削除する
+```
+
+- ジョブ定義は `~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist` です
+- ジョブは毎回 `~/.local/share/hub-sweep/repo` を hub-me の `origin/main` に合わせてから
+  `run.py run` を起動します。`~/project/hub-me` は使いません。
+  そのため **9:00 の巡回は、この変更が main に merge された後から始まります**
+  (merge 前は「何もすることがない」と書いて終わります)
+- 登録した直後に launchd はジョブを 1 回起動します。今日まだ巡回していなかった場合は
+  そこで巡回が走るので、**初回の登録時だけ今日を実行済みにして、最初の巡回は翌朝になります**。
+  今すぐ試すときは手動実行を使ってください
+- PATH は `install.sh` を実行した時点のものがジョブ定義に書き込まれます
+  (`cc-cloud` のある `~/bin` を含む)。ツールの置き場所を変えたら登録し直してください
+
+今すぐ 1 回起動するには:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.y-maeda1116.hub-sweep
+```
+
+## ログを見る
+
+| 場所 | 中身 |
+|---|---|
+| `~/.local/share/hub-sweep/logs/launchd.log` | launchd が起動したときの出力 (レポート本文もここに出ます) |
+| `~/.local/share/hub-sweep/logs/hub-sweep.log` | 巡回スクリプトのログ。エージェントがエラーで終わしたときの詳しい出力 |
+| `~/.local/share/hub-sweep/runs/YYYY-MM-DD/<種別>-<リポジトリ>-<番号>/` | その対象の `prompt.md`、`context/` (issue や PR の本文、失敗ジョブのログ)、エージェントの `result.json` |
+
+レポートの末尾にエージェントのセッション ID が載ります。`cc-cloud --resume <セッション ID>` で
+その作業を引き継いで調べられます。
+
+## 停止する・再開する
+
+```sh
+launchctl bootout gui/$(id -u)/com.y-maeda1116.hub-sweep                                   # 一時停止
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist   # 再開
+```
+
+再開した瞬間にジョブが 1 回起動します (今日まだ巡回していなければ巡回します)。
+完全にやめるときは `install.sh --uninstall` です。作業領域 `~/.local/share/hub-sweep/` は残ります。
+
+## 設定を変える
+
+設定は `scripts/hub_sweep/config.py` の定数です。変更は hub-me への PR で行います
+(9:00 の巡回は `origin/main` を使うため、merge するまで反映されません)。
+
+| 定数 | 既定 | 意味 |
+|---|---|---|
+| `AGENT_MODEL` | `glm-5.3-flash` | エージェントのモデル |
+| `ISSUE_CAP` / `PR_CAP` | 3 / 3 | 1 回に扱う issue と失敗 PR の上限 |
+| `FIX_ATTEMPT_LIMIT` | 2 | 同じ PR に修正を push する回数の上限 |
+| `EXCLUDE_LABELS` | `question` `wontfix` `invalid` `duplicate` `manual` | これらのラベルが付いた issue は対処外 |
+| `AGENT_TIMEOUT_SECONDS` | issue 45 分 / PR 30 分 | エージェントの上限 |
+| `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | 9:00 | 起動時刻。変えたら `install.sh` を実行し直す |
+
+特定の issue を対処外にしたいときは、いずれかの除外ラベルを付けるか issue を close してください。
+自動 PR を merge せずに close した issue は、翌日以降も対象外になります。
+
+## 守っていること
+
+- merge、PR や issue の close、force push、main への直接 push はしません
+- エージェントは GitHub に書き込めません。gh の認証情報、SSH の agent、git の設定、
+  名前に token / secret / key を含む環境変数を渡さず、push や `gh pr` などのコマンドも拒みます。
+  GitHub に書き込むのはスクリプトだけです
+- エージェントが「完了した」と報告し、実行したテストが 1 つ以上あり、commit 題名が
+  Conventional Commits の形式のときだけ push します。`.env` や鍵ファイルなどが
+  変更に含まれるときは中止します
+- 失敗 PR の修正は、その PR の head ブランチにだけ push します。ブランチ名が PR の base や
+  リポジトリの default ブランチと同じときは push しません
+- `~/project` 配下の clone や作業ツリーには触りません。使うのは `~/.local/share/hub-sweep/` だけです
+- 公開リポジトリに投稿するレポートには、トークンらしき文字列をマスクし、`@mention` を無効化してから載せます
+
+## できていないこと
+
+- **エージェントは利用者の権限で動きます (sandbox なし)。** 普通の作業タブと同じで、
+  ネットワークとファイルシステムに出られます。issue やコメントは誰でも書けるので、
+  第三者が書いた内容にコマンドが書いてあれば、それを実行してしまう可能性はあります。
+  指示書とコマンドの拒否で抑えていますが、外部へのデータ送信は防げません。
+  第三者の issue を対象にしたくないときは、ラベルか `EXCLUDE_LABELS` で対処外にしてください
+- hub-me の PR には CI が走らないため、テストはローカルで実行します
+  (`python3 -m unittest discover -s tests`)
+- 除外ラベル `manual` は各リポジトリにまだありません。security-base の
+  `gh-infra/y-maeda1116/repos.yaml` で作る必要があります (別作業)
