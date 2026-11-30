@@ -22,7 +22,8 @@ from .repos import parse_repo_table
 BASE_URL = f"https://github.com/{OWNER}"
 
 # Node budgets: GitHub caps a query at 500,000 possible nodes, so the nested
-# `first` sizes here add up to about 361,000. Raise one and the query is# rejected as a whole.
+# `first` sizes here add up to about 361,100. Raise one and the query is
+# rejected as a whole.
 QUERY = """
 query($owner: String!, $cursor: String) {
   user(login: $owner) {

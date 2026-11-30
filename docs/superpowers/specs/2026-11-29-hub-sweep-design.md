@@ -54,8 +54,11 @@ open な issue があれば対応する PR を作り、CI が失敗している 
 - draft の PR と fork からの PR は失敗 PR の対象外にする（レポートの「対象外」に理由を載せる）
 - 自動 PR が merge されずに close された issue は、翌日以降対象外にする
   （PR を却下する以外に「やめてほしい」を伝える手段がないため）
-- 失敗 PR の head ブランチ名が base や default ブランチと同じなら push しない。
+- 失敗 PR の head ブランチ名が base や default ブランチと同じなら push しない (対象外にする)。
   巡回開始後に head が変わった PR はその日は何もしない
+- 同じ issue で 2 回失敗したら (エージェントの時間切れ・エラー、PR にならなかった)、
+  その issue は対象外にする。失敗 PR には修正回数の上限があるのに対し、issue には
+  GitHub 側に数える場所がないため、`state/attempts/` に数える
 - エージェントのモデルは `glm-5.3-flash`（2026-11-30 指定。GLM-5.4 に flash はない）
 
 ## 設計
@@ -108,6 +111,21 @@ launchd (毎日 9:00)
 commit は対象ごとに 1 つにまとめ、trailer（`Hub-Sweep-Issue: <repo>#<n>`、
 `Hub-Sweep-Fix: <repo>#<n>`）を付ける。修正回数は PR の commit に付いた trailer で数える。
 commit 対象に `.env` や鍵ファイルなどが含まれる場合は中止して報告する。
+commit メッセージと PR タイトルにトークンらしき文字列があれば公開しない。
+エージェントの書いた trailer 行（`Co-authored-by` など）と、issue を close する旨の行は落とす。
+
+### エージェントが clone に書いたものは使わない
+
+エージェントは利用者と同じ権限で動くので、巡回の作業領域（bare クローン、hub-me の clone、
+`state/`）にも書ける。そこに置かれたものが利用者の認証情報で実行されないようにする。
+
+- 巡回自身の git コマンドは hook を一切実行しない (`core.hooksPath` を無効化)
+- push / commit の前に、bare クローンの `hooks/` と `config` が clone 直後のままかを確かめる。
+  `npm install` (husky) が書く `core.hooksPath` は許す。変わっていれば何も publish せず、
+  クローンを作り直す
+- push 先はリモート名ではなくリポジトリの URL
+- launchd のジョブは毎回 hub-me を clone し直す。前日の clone は使わない
+- 「実行済み」の印は今日の日付だけを有効とする。未来の日付は無視する
 
 ### 1 日 1 回
 
@@ -125,6 +143,7 @@ hub-me/
 │   ├── gh.py                 # gh CLI の呼び出し
 │   ├── repos.py              # README の一覧を解析する
 │   ├── collect.py            # 対象を決める
+│   ├── attempts.py           # issue で巡回が失敗した回数を数える
 │   ├── rerun.py              # flaky の切り分け
 │   ├── sweep.py              # 1 日の進行（印、ロック、再実行、レポート投稿）
 │   ├── target.py             # 1 対象（clone、作業ツリー、エージェント、公開）
@@ -143,7 +162,7 @@ hub-me/
 └── docs/HUB-SWEEP.md         # 運用手順
 
 ~/.local/share/hub-sweep/     # Mac 上の作業領域（HUB_SWEEP_HOME で変更可）
-├── repo/                     # hub-me の clone。毎回 origin/main に合わせる
+├── repo/                     # hub-me の clone。毎回新しく clone する
 ├── repos/<repo>.git          # 対象リポジトリの bare clone
 ├── work/<repo>/              # 対象ごとの作業ツリー
 ├── runs/YYYY-MM-DD/          # prompt、context、エージェントの結果
@@ -156,7 +175,8 @@ hub-me/
 - `~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist`
 - `StartCalendarInterval` は 9:00（Mac のローカル時刻）。`RunAtLoad` も有効にし、
   当日分がまだ実行されていなければ起動後に 1 回実行する（電源が切れていた日の補い）
-- 毎回 `origin/main` の版を実行する。ローカルの `~/project/hub-me` は使わない
+- 毎回 hub-me を clone し直して、`origin/main` の版を実行する。ローカルの `~/project/hub-me` は使わない。
+  clone は 5 分おきに 5 回まで試し、すべて失敗したらその日は実行しない (ログに残る)
 - 同時に 2 つ走らないようにファイルロックを取る
 - launchd は PATH をほとんど渡さない。`cc-cloud` がある `~/bin` を含む PATH を
   登録時にジョブ定義に書き込む (`install.sh` を実行した時点の PATH)
