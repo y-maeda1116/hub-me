@@ -10,12 +10,14 @@ import re
 PUBLIC_CAP = 2000
 
 SECRET_LIKE = (
-    r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}",
+    r"\b(?:gh[pousre]|github_pat)_[A-Za-z0-9_]{20,}",
     r"\bsk-[A-Za-z0-9_-]{20,}",
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bxox[abps]-[A-Za-z0-9-]{10,}",
     r"\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    # The whole block, not the marker: with the marker gone the key itself
+    # stayed. A block that never ends runs to the next blank line or the end.
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\n[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----[^\n]*|(?=\n[ \t]*\n)|\Z))?",
 )
 SECRET_PATTERN = re.compile("|".join(SECRET_LIKE))
 MENTION = re.compile(r"(?<![`\w])@([A-Za-z0-9][A-Za-z0-9-]*)")

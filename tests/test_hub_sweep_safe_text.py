@@ -24,10 +24,22 @@ class TestForPublic(unittest.TestCase):
             "sk-" + "c" * 32,
             "AKIA" + "D" * 16,
             "xoxb-" + "e" * 24,
+            "gho_" + "f" * 36,
+            "ghe_" + "g" * 36,  # GitHub Enterprise
             "-----BEGIN RSA PRIVATE KEY-----",
         ):
             with self.subTest(secret=secret[:12]):
                 self.assertEqual(for_public(f"token {secret} here"), "token *** here")
+
+    def test_redacts_the_whole_private_key_block(self):
+        # The marker alone left the key itself in the text.
+        key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAA" * 4 + "\n-----END PRIVATE KEY-----\n"
+        self.assertEqual(for_public(f"before\n{key}after"), "before\n***\nafter")
+
+    def test_a_block_that_never_ends_goes_to_the_next_blank_line(self):
+        key = "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAA" * 4 + "\n"
+        self.assertEqual(for_public(f"before\n{key}\nafter"), "before\n***\n\nafter")
+        self.assertEqual(for_public(f"before\n{key}"), "before\n***")
 
     def test_collapses_whitespace(self):
         # Leading spaces survive: they carry markdown code blocks.
