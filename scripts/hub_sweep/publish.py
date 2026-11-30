@@ -112,8 +112,8 @@ def publish_issue(
     url = repo_url(repo)
     try:
         check_bare(bare, url)
-        sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
-        push(worktree, url, f"{sha}:refs/heads/{branch}")
+        sha, files = squash_commit(bare, worktree, base_sha, commit_message(result), trailer=trailer_line)
+        push(bare, url, f"{sha}:refs/heads/{branch}")
         url, number = create_pr(
             repo=repo, head=branch, base=base_ref,
             title=build_pr_title(result.pr_title or result.commit_subject),
@@ -152,8 +152,8 @@ def publish_fix(
     url = repo_url(repo)
     try:
         check_bare(bare, url)
-        sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
-        push(worktree, url, f"{sha}:refs/heads/{branch}")
+        sha, files = squash_commit(bare, worktree, base_sha, commit_message(result), trailer=trailer_line)
+        push(bare, url, f"{sha}:refs/heads/{branch}")
     except (GitError, GhError) as exc:
         return PublishResult("failed", detail=str(exc))
     return PublishResult("published", pr_number=pr_number, commit_sha=sha,

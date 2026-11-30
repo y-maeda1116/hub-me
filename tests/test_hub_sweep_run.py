@@ -639,11 +639,10 @@ class TestProcessTargetOnGit(unittest.TestCase):
 
     def publish(self, *, worktree, bare, repo, issue_number, branch, base_ref, base_sha, result):
         sha, files = squash_commit(
-            worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Issue: {repo}#{issue_number}"
+            bare, worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Issue: {repo}#{issue_number}"
         )
         self.seen.update(
             sha=sha, files=files, branch=branch, base_ref=base_ref, base_sha=base_sha,
-            left_uncommitted=git_in(worktree, "status", "--porcelain"),
         )
         return PublishResult(
             "published", pr_url=f"{BASE}/alpha/pull/7", pr_number=7, commit_sha=sha, detail=f"{files} ファイルを変更"
@@ -657,7 +656,7 @@ class TestProcessTargetOnGit(unittest.TestCase):
         self.assertEqual((self.seen["base_ref"], self.seen["base_sha"], self.seen["started_from"]),
                          ("main", main, main))
         self.assertEqual(self.seen["branch"], "auto/issue-40-guard-require")
-        self.assertEqual((self.seen["files"], self.seen["left_uncommitted"]), (1, ""))
+        self.assertEqual(self.seen["files"], 1)
         self.assertEqual(git_in(self.bare, "log", "-1", "--format=%B", self.seen["sha"]),
                          "feat: add feature\n\nHub-Sweep-Issue: alpha#40")
         self.assertEqual(git_in(self.bare, "show", "--format=", "--name-only", self.seen["sha"]), "feature.txt")
@@ -668,7 +667,7 @@ class TestProcessTargetOnGit(unittest.TestCase):
     def publish_fix(self, *, worktree, bare, repo, pr_number, branch, base_sha, result, protected=()):
         self.seen["protected"] = protected
         sha, files = squash_commit(
-            worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Fix: {repo}#{pr_number}"
+            bare, worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Fix: {repo}#{pr_number}"
         )
         self.seen.update(sha=sha, files=files, branch=branch, base_sha=base_sha)
         return PublishResult("published", pr_number=pr_number, commit_sha=sha, detail=f"{files} ファイルを変更")

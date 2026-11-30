@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 from .config import OWNER
@@ -27,13 +29,32 @@ class GitError(RuntimeError):
 # user's credentials when the sweep commits and pushes.
 NO_HOOKS = ("-c", f"core.hooksPath={os.devnull}")
 
+# Variables that make git look at a repository other than the one `cwd` names.
+# A sweep started by hand from a git hook inherits them; the sweep's git never does.
+LOCATION_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_GRAFT_FILE",
+)
 
-def git(*args: str, cwd: Path | None = None, check: bool = True, input_text: str | None = None) -> str:
-    """Run `git <args>` and return stdout without trailing whitespace."""
+
+def git(
+    *args: str,
+    cwd: Path | None = None,
+    check: bool = True,
+    input_text: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Run `git <args>` and return stdout without trailing whitespace.
+
+    `env` adds variables for this call only, after the inherited ones.
+    """
+    environment = {key: value for key, value in os.environ.items() if key not in LOCATION_VARS}
+    environment.update(env or {})
     try:
         result = subprocess.run(
             ["git", *NO_HOOKS, *args],
             cwd=cwd,
+            env=environment,
             capture_output=True,
             text=True,
             timeout=GIT_TIMEOUT_SECONDS,
@@ -108,14 +129,26 @@ def ensure_bare_clone(url: str, path: Path) -> None:
     # `git clone --bare` writes no fetch refspec, so name it: every upstream
     # branch lands in refs/heads/, and deleted ones are pruned.
     git("fetch", "--quiet", "--prune", "origin", "+refs/heads/*:refs/heads/*", cwd=path)
+    git("symbolic-ref", "HEAD", f"refs/heads/{upstream_default_branch(path)}", cwd=path)
+
+
+def upstream_default_branch(bare: Path) -> str:
+    """The default branch as the upstream names it now. The owner may change it
+    after the clone was made, and a pull request must go to the current one."""
+    for line in git("ls-remote", "--symref", "origin", "HEAD", cwd=bare).splitlines():
+        match = re.fullmatch(r"ref: refs/heads/([A-Za-z0-9._/-]+)\tHEAD", line)
+        if match:
+            return match.group(1)
+    raise GitError("upstream の default ブランチを確認できません")
 
 
 def default_branch(bare: Path) -> str:
-    """Branch the bare clone's HEAD points at, or "main" when unknown."""
-    try:
-        return git("symbolic-ref", "--short", "HEAD", cwd=bare)
-    except GitError:
-        return "main"
+    """The default branch, read from the clone's HEAD, which follows the upstream's.
+
+    Raises GitError when HEAD names no branch. A guess would open pull requests
+    against a branch that is not the default one.
+    """
+    return git("symbolic-ref", "--short", "HEAD", cwd=bare)
 
 
 def remote_head(bare: Path, ref: str) -> str:
@@ -205,37 +238,48 @@ def sensitive_paths(paths: list[str]) -> list[str]:
     return flagged
 
 
-def squash_commit(worktree: Path, base: str, message: str, *, trailer: str = "") -> tuple[str, int]:
-    """Fold everything since `base` into one commit with `message`.
+def squash_commit(bare: Path, worktree: Path, base: str, message: str, *, trailer: str = "") -> tuple[str, int]:
+    """Fold everything in `worktree` into one commit on top of `base`.
 
-    `message` is the agent's subject and body, taken literally: with
-    --cleanup=whitespace git keeps '#' lines and never cuts at the scissors
-    line. The sweep's own `trailer` line is appended after it here, not with
-    git's --trailer, which would file it before a paragraph of '#' lines.
-    Returns (sha of the new commit, number of paths in it). Raises GitError
-    when there is nothing to commit or a path looks like it holds secrets.
+    The commit is made from the bare clone with plumbing commands that read
+    the worktree's files and nothing else: the worktree's own git metadata
+    (its .git file, which the agent could have pointed at another repository
+    with settings of its own) is never consulted, and no hook runs. `message`
+    is the agent's subject and body, taken literally. The sweep's own `trailer`
+    line is appended after it here. Returns (sha of the new commit, number of
+    paths in it). Raises GitError when there is nothing to commit or a path
+    looks like it holds secrets.
     """
-    git("reset", "--soft", base, cwd=worktree)
-    git("add", "-A", cwd=worktree)
-    # "XY path" per line; a rename reads "R  old -> new", so take the last path.
-    staged = [line[3:].split(" -> ")[-1]
-              for line in git("status", "--porcelain", cwd=worktree).splitlines() if line.strip()]
-    if not staged:
-        raise GitError("コミットする変更がありません")
-    flagged = sensitive_paths(staged)
-    if flagged:
-        raise GitError("秘密情報の可能性があるファイルが含まれるため commit を中止しました: " + ", ".join(flagged))
+    scratch = Path(tempfile.mkdtemp(prefix="hub-sweep-index-"))
+    env = {"GIT_DIR": str(bare), "GIT_WORK_TREE": str(worktree), "GIT_INDEX_FILE": str(scratch / "index")}
+    try:
+        # Start from the base tree, so that a file tracked there stays in the
+        # commit even when a .gitignore matches it.
+        git("read-tree", base, cwd=worktree, env=env)
+        git("add", "-A", cwd=worktree, env=env)
+        # NUL-delimited and unquoted: git would quote a path with a space or
+        # with characters outside ASCII, and "dir/.env" would end in a quote.
+        staged = [path for path in
+                  git("diff", "--cached", "--name-only", "-z", base, cwd=worktree, env=env).split("\0") if path]
+        if not staged:
+            raise GitError("コミットする変更がありません")
+        flagged = sensitive_paths(staged)
+        if flagged:
+            raise GitError("秘密情報の可能性があるファイルが含まれるため commit を中止しました: " + ", ".join(flagged))
+        tree = git("write-tree", cwd=worktree, env=env)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     text = message.strip()
     if trailer:
         text = f"{text}\n\n{trailer}"
-    git("commit", "--no-verify", "--quiet", "--cleanup=whitespace", "-F", "-", cwd=worktree, input_text=f"{text}\n")
-    return git("rev-parse", "HEAD", cwd=worktree), len(staged)
+    return git("commit-tree", tree, "-p", base, cwd=bare, input_text=f"{text}\n"), len(staged)
 
 
-def push(worktree: Path, url: str, refspec: str) -> None:
-    """`git push <url> <refspec>` from the worktree. A rejected push raises GitError.
+def push(bare: Path, url: str, refspec: str) -> None:
+    """`git push <url> <refspec>` from the bare clone. A rejected push raises GitError.
 
-    By URL and not by remote name, and with no hook: no setting of the clone
-    the agent worked in can send the push anywhere else.
+    By URL and not by remote name, with no hook, and from the clone whose
+    settings were checked: nothing the agent worked in can send the push
+    anywhere else.
     """
-    git("push", "--no-verify", "--quiet", url, refspec, cwd=worktree)
+    git("push", "--no-verify", "--quiet", url, refspec, cwd=bare)

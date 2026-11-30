@@ -178,7 +178,7 @@ class TestPublishIssue(RepoCase):
         self.assertEqual((result.pr_url, result.pr_number), (PR_URL, 7))
         # Pushes reach the upstream, which "origin" stands in for.
         self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-40-x"), result.commit_sha)
-        message = git_in(self.worktree, "log", "-1", "--format=%B")
+        message = git_in(self.origin, "log", "-1", "--format=%B", result.commit_sha)
         self.assertIn("fix: guard require", message)
         self.assertIn("Hub-Sweep-Issue: alpha#40", message)
         args = create_pr_mock.call_args.kwargs
@@ -253,7 +253,7 @@ class TestPublishFix(RepoCase):
         self.assertEqual(result.status, "published")
         self.assertEqual(result.pr_number, 12)
         self.assertEqual(git_in(self.origin, "rev-parse", "pr-12"), result.commit_sha)
-        message = git_in(self.worktree, "log", "-1", "--format=%B")
+        message = git_in(self.origin, "log", "-1", "--format=%B", result.commit_sha)
         self.assertIn("fix: ci", message)
         self.assertIn("Hub-Sweep-Fix: alpha#12", message)
 

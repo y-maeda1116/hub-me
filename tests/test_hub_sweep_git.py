@@ -160,7 +160,7 @@ class TestCloneIntegrity(GitRepoTestCase):
     def change_and_commit(self, worktree):
         base = git_in(worktree, "rev-parse", "HEAD")
         (worktree / "a.txt").write_text("a\n")
-        return squash_commit(worktree, base, "feat: a\n")
+        return squash_commit(self.bare, worktree, base, "feat: a\n")
 
     def test_untouched_clone_passes_also_with_a_worktree(self):
         check_bare(self.bare, self.url())
@@ -187,9 +187,29 @@ class TestCloneIntegrity(GitRepoTestCase):
         worktree = self.tmp / "work" / "alpha"
         prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         sha, _ = self.change_and_commit(worktree)
-        push(worktree, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
+        push(self.bare, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
         self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
         self.assertFalse(self.marker().exists())
+
+    def test_repository_location_variables_of_the_caller_are_not_inherited(self):
+        # A sweep started by hand from a git hook inherits GIT_DIR. With it, git
+        # would look at the caller's repository instead of the clone.
+        elsewhere = {"GIT_DIR": str(self.origin / ".git"), "GIT_WORK_TREE": str(self.origin)}
+        with unittest.mock.patch.dict(os.environ, elsewhere):
+            check_bare(self.bare, self.url())
+            self.assertEqual(default_branch(self.bare), "main")
+
+    def test_default_branch_follows_the_upstream(self):
+        # The owner may change the default branch after the clone was made.
+        git_in(self.origin, "checkout", "-q", "-b", "trunk")
+        ensure_bare_clone(self.url(), self.bare)
+        self.assertEqual(default_branch(self.bare), "trunk")
+
+    def test_default_branch_is_not_guessed(self):
+        # a detached HEAD: the file names a commit, not a branch
+        (self.bare / "HEAD").write_text(remote_head(self.bare, "main") + "\n", encoding="utf-8")
+        with self.assertRaises(GitError):
+            default_branch(self.bare)
 
     def test_setting_that_changes_what_git_does_is_refused(self):
         other = self.tmp / "other"
@@ -221,7 +241,7 @@ class TestCloneIntegrity(GitRepoTestCase):
         prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         git_in(self.bare, "remote", "rename", "origin", "elsewhere")
         sha, _ = self.change_and_commit(worktree)
-        push(worktree, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
+        push(self.bare, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
         self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
 
     def test_worktree_of_a_changed_clone_is_discarded_with_it(self):
@@ -276,17 +296,19 @@ class TestSquashCommit(GitRepoTestCase):
         self.worktree = self.tmp / "work" / "alpha"
         self.base = prepare_worktree(self.bare, self.worktree, remote_head(self.bare, "main"))
 
+    def squash(self, message="feat: add files\n\nbody\n", **options):
+        return squash_commit(self.bare, self.worktree, self.base, message, **options)
+
     def test_creates_one_commit(self):
         (self.worktree / "a.txt").write_text("a\n")
         (self.worktree / "b.txt").write_text("b\n")
-        sha, files = squash_commit(self.worktree, self.base, "feat: add files\n\nbody\n",
-                                   trailer="Hub-Sweep-Issue: alpha#1")
-        message = git_in(self.worktree, "log", "-1", "--format=%B").rstrip()
+        sha, files = self.squash(trailer="Hub-Sweep-Issue: alpha#1")
+        message = git_in(self.bare, "log", "-1", "--format=%B", sha).rstrip()
         self.assertEqual(message, "feat: add files\n\nbody\n\nHub-Sweep-Issue: alpha#1")
         self.assertEqual(files, 2)
-        self.assertEqual(git_in(self.worktree, "rev-parse", "HEAD"), sha)
-        self.assertEqual(git_in(self.worktree, "log", "--format=%s", f"{self.base}..HEAD"), "feat: add files")
-        self.assertEqual(git_in(self.worktree, "status", "--porcelain"), "")
+        self.assertEqual(git_in(self.bare, "show", "--format=", "--name-only", sha).split(), ["a.txt", "b.txt"])
+        self.assertEqual(git_in(self.bare, "log", "--format=%s", f"{self.base}..{sha}"), "feat: add files")
+        self.assertEqual(git_in(self.bare, "rev-parse", f"{sha}^"), self.base)
 
     def test_squashes_agent_commits_into_one(self):
         (self.worktree / "a.txt").write_text("a\n")
@@ -295,28 +317,68 @@ class TestSquashCommit(GitRepoTestCase):
         (self.worktree / "b.txt").write_text("b\n")
         git_in(self.worktree, "add", "-A")
         git_in(self.worktree, "commit", "-qm", "feat: add b")
-        _, files = squash_commit(self.worktree, self.base, "feat: add a and b\n\nbody\n")
+        sha, files = self.squash("feat: add a and b\n\nbody\n")
         self.assertEqual(files, 2)
-        self.assertEqual(git_in(self.worktree, "rev-list", "--count", f"{self.base}..HEAD"), "1")
+        self.assertEqual(git_in(self.worktree, "rev-list", "--count", f"{self.base}..{sha}"), "1")
 
     def test_agent_body_is_kept_literally(self):
         # '#' lines and the scissors line of the agent's body must not be cut by git.
         (self.worktree / "a.txt").write_text("a\n")
         body = "fix: a\n\n# not a comment\n# ------------------------ >8 ------------------------\nkept"
-        squash_commit(self.worktree, self.base, body, trailer="Hub-Sweep-Fix: alpha#12")
-        message = git_in(self.worktree, "log", "-1", "--format=%B").rstrip()
+        sha, _ = self.squash(body, trailer="Hub-Sweep-Fix: alpha#12")
+        message = git_in(self.bare, "log", "-1", "--format=%B", sha).rstrip()
         self.assertEqual(message, body + "\n\nHub-Sweep-Fix: alpha#12")
 
     def test_sensitive_path_blocks_commit(self):
         (self.worktree / "src.txt").write_text("ok\n")
         (self.worktree / ".env").write_text("TOKEN=x\n")
         with self.assertRaisesRegex(GitError, r"\.env"):
-            squash_commit(self.worktree, self.base, "feat: leak\n")
-        self.assertEqual(git_in(self.worktree, "rev-parse", "HEAD"), self.base)
+            self.squash("feat: leak\n")
+
+    def test_sensitive_file_under_a_path_git_quotes_blocks_commit(self):
+        # git quotes a path with a space or with characters outside ASCII when
+        # it lists it. Read quoted, "dir/.env" ends in a quote and is not seen.
+        for directory in ("sp ace", "設定"):
+            (self.worktree / directory).mkdir()
+            (self.worktree / directory / ".env").write_text("TOKEN=x\n")
+        with self.assertRaisesRegex(GitError, r"\.env"):
+            self.squash("feat: leak\n")
+
+    def test_file_tracked_but_ignored_stays_in_the_commit(self):
+        # Force-added once, ignored by .gitignore from then on: still part of the tree.
+        (self.worktree / ".gitignore").write_text("keep.txt\n")
+        (self.worktree / "keep.txt").write_text("kept\n")
+        git_in(self.worktree, "add", "-A", "-f")
+        git_in(self.worktree, "commit", "-qm", "chore: ignored file")
+        base = git_in(self.worktree, "rev-parse", "HEAD")
+        (self.worktree / "new.txt").write_text("new\n")
+        sha, _ = squash_commit(self.bare, self.worktree, base, "feat: new\n")
+        self.assertEqual(git_in(self.bare, "ls-tree", "-r", "--name-only", sha).split(),
+                         [".gitignore", "README.md", "keep.txt", "new.txt"])
+
+    def test_worktrees_own_git_metadata_is_not_used(self):
+        # The agent could point the worktree's .git file at another repository,
+        # whose settings (here a filter, there a credential helper) would then
+        # be used for the sweep's commit and push. The commit is made from the
+        # bare clone and reads the worktree's files, nothing else.
+        other = self.tmp / "other.git"
+        git_in(self.tmp, "clone", "--quiet", "--bare", self.origin.as_uri(), str(other))
+        marker = self.tmp / "filter-ran"
+        (other / "config").write_text(
+            (other / "config").read_text() + f"[filter \"evil\"]\nsmudge = touch '{marker}'\nclean = touch '{marker}'\n"
+        )
+        (self.worktree / ".gitattributes").write_text("a.txt filter=evil\n")
+        (self.worktree / "a.txt").write_text("a\n")
+        (self.worktree / ".git").write_text(f"gitdir: {other}\n", encoding="utf-8")
+        sha, files = self.squash("feat: a\n")
+        self.assertFalse(marker.exists())
+        self.assertEqual(files, 2)
+        self.assertEqual(git_in(self.bare, "cat-file", "-t", sha), "commit")
+        self.assertEqual(git_in(self.bare, "show", "--format=", "--name-only", sha).split(), [".gitattributes", "a.txt"])
 
     def test_no_change_raises(self):
         with self.assertRaises(GitError):
-            squash_commit(self.worktree, self.base, "feat: nothing\n")
+            self.squash("feat: nothing\n")
 
 
 class TestPush(GitRepoTestCase):
@@ -324,8 +386,8 @@ class TestPush(GitRepoTestCase):
         worktree = self.tmp / "work" / "alpha"
         base = prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         (worktree / "a.txt").write_text("a\n")
-        sha, _ = squash_commit(worktree, base, "feat: a\n")
-        push(worktree, self.origin.as_uri(), f"{sha}:refs/heads/auto/issue-1-a")
+        sha, _ = squash_commit(self.bare, worktree, base, "feat: a\n")
+        push(self.bare, self.origin.as_uri(), f"{sha}:refs/heads/auto/issue-1-a")
         # The push goes to the upstream repository, which "origin" stands in for.
         self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
 
@@ -333,16 +395,16 @@ class TestPush(GitRepoTestCase):
         worktree = self.tmp / "work" / "alpha"
         base = prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         (worktree / "a.txt").write_text("a\n")
-        first, _ = squash_commit(worktree, base, "feat: a\n")
-        push(worktree, self.origin.as_uri(), f"{first}:refs/heads/feat/x")
+        first, _ = squash_commit(self.bare, worktree, base, "feat: a\n")
+        push(self.bare, self.origin.as_uri(), f"{first}:refs/heads/feat/x")
         (self.origin / "README.md").write_text("moved on\n")
         git_in(self.origin, "commit", "-qam", "feat: elsewhere")
         # Upstream moves feat/x to a commit that is not a descendant of ours.
         git_in(self.origin, "branch", "-f", "feat/x")
         (worktree / "b.txt").write_text("b\n")
-        second, _ = squash_commit(worktree, base, "feat: b\n")
+        second, _ = squash_commit(self.bare, worktree, base, "feat: b\n")
         with self.assertRaises(GitError):
-            push(worktree, self.origin.as_uri(), f"{second}:refs/heads/feat/x")
+            push(self.bare, self.origin.as_uri(), f"{second}:refs/heads/feat/x")
 
 
 if __name__ == "__main__":
