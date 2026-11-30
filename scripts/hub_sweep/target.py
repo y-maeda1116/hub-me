@@ -27,6 +27,7 @@ from .git import (
     GitError,
     clear_worktree,
     default_branch,
+    discard,
     ensure_bare_clone,
     git,
     prepare_worktree,
@@ -109,6 +110,10 @@ def _work(
 
     run_dir.mkdir(parents=True, exist_ok=True)
     context_dir = run_dir / "context"
+    # A second run of the day (--force --only) uses the same directory. What
+    # the earlier run left must not be read as this run's result.
+    for stale in (run_dir / "result.json", run_dir / "prompt.md", context_dir):
+        discard(stale)
     failed_checks: list[Check] = []
     if kind == "issue":
         write_issue_context(repo=repo, number=number, out_dir=context_dir)

@@ -214,6 +214,27 @@ class TestRunAgent(unittest.TestCase):
         killpg.assert_called_once_with(4242, agent.signal.SIGKILL)
         self.assertIsNone(raw)
 
+    def test_a_run_whose_output_stays_open_does_not_hang_the_sweep(self):
+        # After the kill, something the agent started on its own may still
+        # hold the output pipes. Waiting for it held the day's lock for good.
+        class Stuck(FakeProc):
+            def communicate(self, input=None, timeout=None):
+                if timeout is None:
+                    raise AssertionError("the sweep would wait here forever")
+                raise subprocess.TimeoutExpired(cmd="agent", timeout=timeout)
+
+        with patch("hub_sweep.agent.os.killpg"):
+            result, raw = self.run_it(Stuck(timeout=True))
+        self.assertEqual(result.status, "error")
+        self.assertIn("終了しませんでした", result.detail)
+        self.assertIsNone(raw)
+
+    def test_an_agent_that_ended_before_the_kill_is_no_error(self):
+        with patch("hub_sweep.agent.os.killpg", side_effect=ProcessLookupError):
+            result, _ = self.run_it(FakeProc(timeout=True))
+        self.assertEqual(result.status, "error")
+        self.assertIn("終了しませんでした", result.detail)
+
     def test_turn_limit_without_result_is_error(self):
         raw = json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True})
         result, _ = self.run_it(FakeProc(stdout=raw))

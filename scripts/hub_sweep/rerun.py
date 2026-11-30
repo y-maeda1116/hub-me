@@ -2,7 +2,7 @@
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,15 +119,20 @@ def wait_for_checks(
     *,
     timeout: int,
     interval: int = POLL_INTERVAL_SECONDS,
+    stale: Sequence[str] = (),
     sleep: Callable[[float], object] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> str:
-    """Wait until no check is pending or the timeout passes. Returns the last state."""
+    """Wait until no check is pending or the timeout passes. Returns the last state.
+
+    `stale` names states to wait past as well: right after a re-run GitHub
+    still reports the old result for a moment.
+    """
     pause = sleep or time.sleep
     now = clock or time.monotonic
     deadline = now() + timeout
     state = rollup_state(repo, number)
-    while state == "PENDING" and now() < deadline:
+    while (state == "PENDING" or state in stale) and now() < deadline:
         pause(interval)
         state = rollup_state(repo, number)
     return state

@@ -19,6 +19,7 @@ from pathlib import Path
 from .attempts import read_failures, record_failure
 from .collect import Sweep, Target, collect
 from .config import (
+    FAILING_ROLLUP_STATES,
     RERUN_WAIT_SECONDS,
     RUN_DEADLINE_SECONDS,
     REPO_ROOT,
@@ -212,7 +213,11 @@ def _rerun_phase(sweep: Sweep, *, area: SweepPaths, rows: list[Row]) -> list[Tar
         try:
             names = failed_check_names(fetch_checks(repo, number))
             rerun = rerun_failed(repo, number, sweep.pr(repo, number).head_sha, state_dir=area.state)
-            state = wait_for_checks(repo, number, timeout=RERUN_WAIT_SECONDS) if rerun else ""
+            # GitHub reports the old failure for a moment after the re-run.
+            state = (
+                wait_for_checks(repo, number, timeout=RERUN_WAIT_SECONDS, stale=FAILING_ROLLUP_STATES)
+                if rerun else ""
+            )
         except GhError as exc:
             log.warning("cannot re-run the failed jobs of %s#%s: %s", repo, number, exc)
             remaining.append(target)

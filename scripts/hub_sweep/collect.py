@@ -22,8 +22,7 @@ from .repos import parse_repo_table
 BASE_URL = f"https://github.com/{OWNER}"
 
 # Node budgets: GitHub caps a query at 500,000 possible nodes, so the nested
-# `first` sizes here add up to about 361,000. Raise one and the query is
-# rejected as a whole.
+# `first` sizes here add up to about 361,000. Raise one and the query is# rejected as a whole.
 QUERY = """
 query($owner: String!, $cursor: String) {
   user(login: $owner) {
@@ -32,6 +31,7 @@ query($owner: String!, $cursor: String) {
       nodes {
         name
         isArchived
+        defaultBranchRef { name }
         issues(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
           totalCount
           nodes {
@@ -113,6 +113,7 @@ class PullRequest:
     fix_commits: int
     draft: bool
     cross_repository: bool = False  # the head branch lives in a fork
+    default_branch: str = ""  # the repository's default branch, or "" when unknown
 
 
 @dataclass(frozen=True)
@@ -207,7 +208,7 @@ def _issue_from_node(repo: str, node: dict, rejected: set[int]) -> Issue:
     )
 
 
-def _pr_from_node(repo: str, node: dict) -> PullRequest:
+def _pr_from_node(repo: str, node: dict, default_branch: str = "") -> PullRequest:
     author = node.get("author") or {}
     number = node["number"]
     text = f"{node.get('title') or ''}\n{node.get('body') or ''}"
@@ -240,6 +241,7 @@ def _pr_from_node(repo: str, node: dict) -> PullRequest:
         fix_commits=fix_commits,
         draft=bool(node.get("isDraft")),
         cross_repository=bool(node.get("isCrossRepository")),
+        default_branch=default_branch,
     )
 
 
@@ -258,10 +260,11 @@ def parse_nodes(
         if name.lower() not in listed or node.get("isArchived"):
             continue
         rejected = _rejected_issues(node, allowed_authors)
+        default_branch = ((node.get("defaultBranchRef") or {}).get("name") or "")
         for issue_node in (node.get("issues") or {}).get("nodes", []):
             issues.append(_issue_from_node(name, issue_node, rejected))
         for pr_node in (node.get("pullRequests") or {}).get("nodes", []):
-            prs.append(_pr_from_node(name, pr_node))
+            prs.append(_pr_from_node(name, pr_node, default_branch))
     return issues, prs
 
 
@@ -358,6 +361,14 @@ def build_sweep(
             excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, "fork からの PR"))
         elif pr.draft:
             excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, "draft"))
+        elif pr.head in (pr.base, pr.default_branch):
+            # The fix goes to the branch with the head's name. That is the base
+            # or the default branch: nothing may be pushed there, so there is
+            # nothing the sweep can do, today or any day.
+            excluded.append(Excluded(
+                "pr", pr.repo, pr.number, pr.title,
+                f"head ブランチ ({pr.head}) は base または default ブランチのため修正を push できません",
+            ))
         elif pr.fix_commits >= fix_limit:
             excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, f"修正回数の上限 ({fix_limit} 回) に到達"))
         elif selected >= pr_cap:

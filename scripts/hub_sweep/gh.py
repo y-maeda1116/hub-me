@@ -15,12 +15,17 @@ class GhError(RuntimeError):
 
 def gh(args: list[str]) -> str:
     """Run `gh <args>` once and return stdout without trailing whitespace."""
-    result = subprocess.run(
-        ["gh", *args],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+    try:
+        result = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GhError(f"gh {' '.join(args[:3])} timed out after {exc.timeout} s") from exc
+    except OSError as exc:
+        raise GhError(f"gh {' '.join(args[:3])} could not run: {exc.strerror}") from exc
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[:500]
         raise GhError(f"gh {' '.join(args[:3])} failed (rc={result.returncode}): {detail}")

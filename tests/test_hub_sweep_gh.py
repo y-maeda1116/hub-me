@@ -1,5 +1,6 @@
 """Tests for hub_sweep config and gh wrapper."""
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -40,6 +41,17 @@ class TestGh(unittest.TestCase):
         with self.assertRaises(GhError):
             gh(["pr", "checks", "12"])
         self.assertEqual(run.call_count, 1)
+
+    @patch("hub_sweep.gh.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="gh", timeout=120))
+    def test_a_call_that_hangs_is_a_gh_error(self, run):
+        # Otherwise the sweep crashes before it can post the day's report.
+        with self.assertRaisesRegex(GhError, "timed out"):
+            gh(["api", "user"])
+
+    @patch("hub_sweep.gh.subprocess.run", side_effect=OSError("No such file"))
+    def test_a_call_that_cannot_start_is_a_gh_error(self, run):
+        with self.assertRaisesRegex(GhError, "could not run"):
+            gh(["api", "user"])
 
     @patch("hub_sweep.gh.subprocess.run")
     def test_graphql_raises_on_errors(self, run):

@@ -35,14 +35,14 @@ def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=(), auto_re
 
 
 def pr(n, *, repo="alpha", created="2026-11-01T00:00:00Z", author="y-maeda1116",
-       rollup="FAILURE", closes=(), mentions=(), fix_commits=0, draft=False):
+       rollup="FAILURE", closes=(), mentions=(), fix_commits=0, draft=False, head=None, base="main"):
     return PullRequest(
         repo=repo,
         number=n,
         title=f"PR {n}",
         url=f"{BASE}/{repo}/pull/{n}",
-        head=f"pr-{n}",
-        base="main",
+        head=head if head is not None else f"pr-{n}",
+        base=base,
         author=author,
         created_at=created,
         head_sha="0" * 40,
@@ -90,6 +90,7 @@ def repo_node(name="alpha", *, archived=False, issues=(), prs=(), closed_prs=())
     return {
         "name": name,
         "isArchived": archived,
+        "defaultBranchRef": {"name": "main"},
         "issues": {
             "nodes": [
                 {
@@ -191,6 +192,18 @@ class TestBuildSweep(unittest.TestCase):
         self.assertEqual([t.number for t in sweep.pr_targets], [11])
         self.assertEqual(sweep.excluded[0].reason, "修正回数の上限 (2 回) に到達")
 
+    def test_pr_whose_head_branch_cannot_be_pushed_to_is_not_a_target(self):
+        # A fix is pushed to the branch that has the pull request's head name.
+        # When that is the base or the default branch, nothing may be pushed:
+        # it would be a failed row every day, and exit code 1 every day.
+        sweep = build_sweep([], [pr(10, head="main"), pr(11, head="develop", base="develop"), pr(12)],
+                            repos=["alpha"], date=self.date)
+        self.assertEqual([t.number for t in sweep.pr_targets], [12])
+        self.assertEqual([e.reason for e in sweep.excluded], [
+            "head ブランチ (main) は base または default ブランチのため修正を push できません",
+            "head ブランチ (develop) は base または default ブランチのため修正を push できません",
+        ])
+
     def test_prs_sorted_oldest_first_after_issues(self):
         issues = [issue(5, created="2026-11-10T00:00:00Z")]
         prs = [
@@ -284,6 +297,12 @@ class TestParseNodes(unittest.TestCase):
 
     def test_query_asks_whether_a_pull_request_comes_from_a_fork(self):
         self.assertIn("isCrossRepository", QUERY)
+
+    def test_the_default_branch_of_a_repository_is_read(self):
+        node = {**repo_node(prs=[pr_node(3)]), "defaultBranchRef": {"name": "trunk"}}
+        _, prs = parse_nodes([node], ["alpha"])
+        self.assertEqual(prs[0].default_branch, "trunk")
+        self.assertIn("defaultBranchRef { name }", QUERY)
 
     def test_long_digit_run_does_not_crash(self):
         body = "see #" + "9" * 5000 + " and #40"

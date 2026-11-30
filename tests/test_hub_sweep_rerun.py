@@ -146,6 +146,29 @@ class TestWaitForChecks(unittest.TestCase):
         self.assertEqual(state.call_count, 2)
         self.assertEqual(sleep_mock.call_count, 1)
 
+    def test_a_state_that_is_still_the_old_one_is_waited_past(self):
+        # Right after a re-run GitHub keeps reporting the old FAILURE for a
+        # moment. Read then, it looks as if the re-run failed too.
+        with (
+            patch("hub_sweep.rerun.rollup_state", side_effect=["FAILURE", "FAILURE", "PENDING", "SUCCESS"]) as state,
+            patch("hub_sweep.rerun.time.sleep"),
+            patch("hub_sweep.rerun.time.monotonic", side_effect=[0, 1, 2, 3]),
+        ):
+            result = wait_for_checks("alpha", 12, timeout=600, interval=60, stale=("FAILURE",))
+        self.assertEqual(result, "SUCCESS")
+        self.assertEqual(state.call_count, 4)
+
+    def test_an_old_state_that_never_changes_is_returned_at_the_timeout(self):
+        with (
+            patch("hub_sweep.rerun.rollup_state", return_value="FAILURE") as state,
+            patch("hub_sweep.rerun.time.sleep") as sleep_mock,
+            patch("hub_sweep.rerun.time.monotonic", side_effect=[0, 0, 700]),
+        ):
+            result = wait_for_checks("alpha", 12, timeout=600, interval=60, stale=("FAILURE", "ERROR"))
+        self.assertEqual(result, "FAILURE")
+        self.assertEqual(state.call_count, 2)
+        self.assertEqual(sleep_mock.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

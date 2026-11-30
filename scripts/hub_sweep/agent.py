@@ -26,6 +26,8 @@ PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 TASK_BLOCK = re.compile(r"<!-- task:(\w+) -->\n?(.*?)<!-- /task:\1 -->\n?", re.DOTALL)
 
 KIND_LABELS = {"issue": "open issue への対応", "pr": "失敗している PR の修正"}
+# How long to wait for the killed agent's output after the kill.
+KILL_WAIT_SECONDS = 30
 
 # Whole families the agent has no use for. Whatever session started the sweep
 # by hand (CLAUDE*, HERDR_*): a launchd run has none of it, and the agent's run
@@ -308,6 +310,14 @@ def _failure_detail(raw: dict | None, tail: str) -> str:
     return f"エージェントがエラーで終了しました ({subtype})。詳細は巡回のログを参照"
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Kill the agent with every process it started in its process group."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # it ended in the moment between the timeout and the signal
+
+
 def run_agent(
     *,
     worktree: Path,
@@ -346,8 +356,13 @@ def run_agent(
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
+        _kill_group(proc)
+        try:
+            # The agent is dead, but something it started on its own may still
+            # hold the pipes. It is not waited for: that held the day's lock for good.
+            proc.communicate(timeout=KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            log.warning("agent: something it started still holds its output open")
         log.warning("agent timed out after %s s", timeout)
         return AgentResult(status="error", detail=f"エージェントが {timeout // 60} 分以内に終了しませんでした"), None
     raw = parse_output(stdout or "")

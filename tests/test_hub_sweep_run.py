@@ -3,6 +3,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import io
+import json
 import logging
 import os
 import shutil
@@ -16,10 +17,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from hub_sweep.agent import AgentResult
+from hub_sweep.agent import AgentResult, parse_result
 from hub_sweep.attempts import read_failures, record_failure
 from hub_sweep.collect import Excluded, Issue, PullRequest, Sweep, Target
-from hub_sweep.config import RUN_DEADLINE_SECONDS, SweepPaths
+from hub_sweep.config import FAILING_ROLLUP_STATES, RUN_DEADLINE_SECONDS, SweepPaths
 from hub_sweep.gh import GhError
 from hub_sweep.git import GitError, prepare_worktree, squash_commit
 from hub_sweep.publish import PublishResult, commit_message
@@ -320,6 +321,23 @@ class TestProcessTarget(unittest.TestCase):
         self.assertEqual(outcome.row.ci, "未確認")
         self.mocks["wait_for_checks"].assert_not_called()
 
+    def test_result_of_an_earlier_run_of_today_is_not_reused(self):
+        # --force --only runs again on the same day, in the same run directory.
+        run_dir = self.area.runs / "2026-11-30" / "issue-alpha-40"
+        (run_dir / "context").mkdir(parents=True)
+        (run_dir / "context" / "old.txt").write_text("from the earlier run")
+        (run_dir / "prompt.md").write_text("prompt of the earlier run")
+        (run_dir / "result.json").write_text(json.dumps({
+            "status": "done", "tests": ["npm test"], "commit_subject": "fix: earlier run",
+        }, ensure_ascii=False), encoding="utf-8")
+        # as the real run_agent does: a result file that exists is the result
+        self.mocks["run_agent"].side_effect = lambda **kw: (parse_result(kw["result_path"]), {})
+        outcome = self.run_target(ISSUE)
+        self.assertEqual((outcome.row.outcome, outcome.row.detail), ("失敗", "エージェントが結果ファイルを書きませんでした"))
+        self.mocks["publish_issue"].assert_not_called()
+        self.assertFalse((run_dir / "context" / "old.txt").exists())
+        self.assertIn("#40", (run_dir / "prompt.md").read_text(encoding="utf-8"))
+
 
 class CmdRunCase(unittest.TestCase):
     """cmd_run with GitHub, git and the agent replaced by mocks, in a temporary area."""
@@ -548,6 +566,10 @@ class TestRerunPhase(CmdRunCase):
         self.assertIn("### 再実行して成功した PR (flaky)", self.posted)
         self.assertIn("build", self.posted)
         self.mocks["rerun_failed"].assert_called_once_with("beta", 32, "b" * 40, state_dir=self.area.state)
+        # GitHub reports the old failure for a moment after the re-run.
+        self.mocks["wait_for_checks"].assert_called_once_with(
+            "beta", 32, timeout=1200, stale=FAILING_ROLLUP_STATES
+        )
 
     def test_rerun_that_still_fails_goes_to_the_agent(self):
         self.mocks["rerun_failed"].return_value = ["123"]
