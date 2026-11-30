@@ -15,10 +15,25 @@ import sys
 # A command position: the start of the input, or right after a separator,
 # a pipe, a command substitution, or a newline.
 SEGMENT_START = r"(?:^|[;&|(`\n]|\$\()\s*"
+WORD = r"(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)"
 ENV_PREFIX = r"(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s+)*"
 WRAPPERS = r"(?:(?:sudo|command|exec|nohup|time|env|xargs)\s+)*"
+# Options git takes before its subcommand: -C <dir>, -c <k>=<v>, --git-dir=<x>,
+# --no-pager. A value that is a separate word never starts with "-", so the
+# same command cannot be split into options in many ways.
+GIT_OPTIONS = (
+    "(?:"
+    + r"|-{1,2}[A-Za-z][A-Za-z0-9-]*=" + WORD  # --git-dir=/x
+    + r"|-{1,2}[A-Za-z][A-Za-z0-9-]*\s+(?!-)" + WORD  # -C /x
+    + r"|-{1,2}[A-Za-z][A-Za-z0-9-]*(?![=\w-])"  # --no-pager, -p
+    + r")\s+"
+)
+GIT_OPTIONS = f"(?:{GIT_OPTIONS})*"
 FORBIDDEN = (
-    r"git\s+(?:push|remote)\b",
+    rf"git\s+{GIT_OPTIONS}(?:push|remote)\b",
+    rf"git\s+{GIT_OPTIONS}config\b",  # an alias or a helper set here could hide a push
+    rf"git\s+{GIT_OPTIONS}(?:-c|--config-env)\b",  # configuration given inline, for the same reason
+    r"(?:git-push|git-remote)\b",
     r"gh\s+pr\s+(?:create|merge|close|comment|edit|review|ready|reopen|lock|unlock)\b",
     r"gh\s+issue\s+(?:create|close|comment|edit|delete|transfer|pin|reopen|lock|unlock)\b",
     r"gh\s+(?:api|secret|auth|repo|release|workflow|gist|project|extension|config|alias"
@@ -27,6 +42,8 @@ FORBIDDEN = (
     r"gh\s+label\s+(?:create|edit|delete)\b",
     r"(?:npm|pnpm|yarn)\s+publish\b",
     r"docker\s+push\b",
+    # Nothing in a sweep talks to another machine by hand.
+    r"(?:ssh|scp|sftp|rsync|nc|ncat|netcat)\b",
     # An inline script hides whatever it runs.
     r"(?:ba|z|da)?sh\s+-c\b",
     r"eval\b",

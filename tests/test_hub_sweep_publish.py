@@ -192,6 +192,19 @@ class TestPublishFix(RepoCase):
         self.assertIn("fix: ci", message)
         self.assertIn("Hub-Sweep-Fix: alpha#12", message)
 
+    def test_fix_is_never_pushed_to_a_protected_branch(self):
+        # The pull request's base or the repository's default branch: a push
+        # there would change main without a review.
+        main = git_in(self.origin, "rev-parse", "main")
+        self.change()
+        result = publish_fix(worktree=self.worktree, repo="alpha", pr_number=12, branch="main",
+                             base_sha=self.base, result=done_result(commit_subject="fix: ci"),
+                             protected=("main",))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("push しません", result.detail)
+        self.assertEqual(git_in(self.origin, "rev-parse", "main"), main)
+        self.assertEqual(git_in(self.worktree, "status", "--porcelain").strip(), "?? a.txt")
+
     def test_skipped_fix_is_not_pushed(self):
         self.change()
         result = self.publish(AgentResult(status="skipped", reason="外部サービスの障害"))

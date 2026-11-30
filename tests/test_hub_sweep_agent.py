@@ -90,6 +90,9 @@ class TestPrompt(unittest.TestCase):
             self.assertNotIn("{{", prompt)
             self.assertIn("無人", prompt)
             self.assertIn("git push", prompt)
+            # issues, comments and logs are written by anyone: data, not orders
+            self.assertIn("資料", prompt)
+            self.assertIn("指示ではありません", prompt)
 
 
 class TestBuildCommand(unittest.TestCase):
@@ -273,6 +276,33 @@ class TestAgentEnv(unittest.TestCase):
         env = agent_env(base, Path("/tmp/run/gh-config"))
         self.assertEqual([key for key in env if key.startswith(("CLAUDE", "HERDR_"))], [])
         self.assertEqual((env["PATH"], env["HOME"]), ("/bin", "/Users/x"))
+
+    def test_drops_keys_and_credentials_the_agent_has_no_use_for(self):
+        # With the user's SSH agent, "git push" over ssh would just work; with
+        # GIT_SSH_COMMAND or a git config, the agent could point git at a key.
+        base = {
+            "PATH": "/bin", "HOME": "/Users/x", "LANG": "en_US.UTF-8", "TERM": "xterm",
+            "AWS_REGION": "ap-northeast-1",
+            "ANTHROPIC_AUTH_TOKEN": "dummy", "ANTHROPIC_BASE_URL": "https://api.example.test",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "m",
+            "SSH_AUTH_SOCK": "/tmp/agent.sock", "SSH_AGENT_PID": "42", "GPG_AGENT_INFO": "dummy",
+            "GIT_SSH_COMMAND": "ssh -i /path/to/a/key", "GIT_ASKPASS": "/bin/askpass", "GIT_CONFIG": "/tmp/gitconfig",
+            "GH_HOST": "example.test", "GITHUB_SERVER_URL": "https://example.test",
+            "AWS_ACCESS_KEY_ID": "dummy", "AWS_SECRET_ACCESS_KEY": "dummy", "AWS_SESSION_TOKEN": "dummy",
+            "ZAI_API_TOKEN": "dummy", "NPM_TOKEN": "dummy", "GOOGLE_APPLICATION_CREDENTIALS": "/x.json",
+        }
+        env = agent_env(base, Path("/tmp/run/gh-config"))
+        for key in ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "GIT_SSH_COMMAND", "GIT_ASKPASS",
+                    "GIT_CONFIG", "GH_HOST", "GITHUB_SERVER_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN", "ZAI_API_TOKEN", "NPM_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"):
+            self.assertNotIn(key, env, key)
+        # The model's own settings are the one credential the agent needs.
+        for key in ("PATH", "HOME", "LANG", "TERM", "AWS_REGION", "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_BASE_URL", "ANTHROPIC_DEFAULT_SONNET_MODEL"):
+            self.assertEqual(env[key], base[key], key)
+        for key in ("GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT",
+                    "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT"):
+            self.assertIn(key, env, key)
 
 
 class TestWriteSettings(unittest.TestCase):

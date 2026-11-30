@@ -169,8 +169,15 @@ def draft_report(sweep: Sweep, *, area: SweepPaths, at: dt.datetime) -> str:
     )
 
 
+def _author(sweep: Sweep, target: Target) -> str:
+    """Who opened the target, for the dry-run listing: anyone can open an issue."""
+    opened = sweep.issues if target.kind == "issue" else sweep.prs
+    item = next((one for one in opened if one.repo == target.repo and one.number == target.number), None)
+    return f" (by {item.author})" if item and item.author else ""
+
+
 def _dry_run_text(sweep: Sweep, *, area: SweepPaths, at: dt.datetime) -> str:
-    listed = [f"  - {t.kind} {t.repo}#{t.number} {t.title}" for t in sweep.targets]
+    listed = [f"  - {t.kind} {t.repo}#{t.number}{_author(sweep, t)} {t.title}" for t in sweep.targets]
     lines = [
         f"=== hub-sweep dry-run ({sweep.date}) ===",
         f"対象リポジトリ {len(sweep.repos)} 件、対象 {len(sweep.targets)} 件、対象外 {len(sweep.excluded)} 件",

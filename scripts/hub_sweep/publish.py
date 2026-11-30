@@ -5,6 +5,7 @@ ran, the changes commit cleanly, and no path looks like it holds a secret.
 """
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .agent import AgentResult
@@ -102,10 +103,23 @@ def publish_issue(
 
 def publish_fix(
     *,
-    worktree, repo: str, pr_number: int, branch: str, base_sha: str,
+    worktree,
+    repo: str,
+    pr_number: int,
+    branch: str,
+    base_sha: str,
     result: AgentResult,
+    protected: Sequence[str] = (),
 ) -> PublishResult:
-    """Commit the fix on top of the pull request's head and push it to the same branch."""
+    """Commit the fix on top of the pull request's head and push it to the same branch.
+
+    `protected` names branches nothing is ever pushed to by a fix: the pull
+    request's base and the repository's default branch.
+    """
+    if branch in protected:
+        return PublishResult(
+            "failed", detail=f"ブランチ {branch} には push しません (PR の base または default ブランチです)"
+        )
     problem = _why_not(result)
     if problem:
         return PublishResult("failed", detail=problem)

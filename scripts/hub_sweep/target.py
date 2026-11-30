@@ -98,6 +98,7 @@ def _work(
     base_sha: str,
     branch: str,
     wait_ci: bool,
+    protected: tuple[str, ...] = (),
 ) -> Outcome:
     """Hand the prepared worktree to the agent, then publish what it reported."""
     kind, repo, number = target.kind, target.repo, target.number
@@ -153,7 +154,8 @@ def _work(
         outcome, pull_number = CREATED, published.pr_number
     else:
         published = publish_fix(
-            worktree=worktree, repo=repo, pr_number=number, branch=branch, base_sha=base_sha, result=result,
+            worktree=worktree, repo=repo, pr_number=number, branch=branch, base_sha=base_sha,
+            result=result, protected=protected,
         )
         outcome, pull_number = FIXED, number
     if published.status != "published":
@@ -179,6 +181,7 @@ def process_target(
     bare = area.repos / repo
     worktree = area.work / repo
     run_dir = area.runs / date / f"{kind}-{repo}-{number}"
+    protected: tuple[str, ...] = ()
     try:
         ensure_bare_clone(repo_url(repo), bare)
         if kind == "issue":
@@ -188,14 +191,29 @@ def process_target(
         else:
             pull = sweep.pr(repo, number)
             base_ref, branch = pull.base, pull.head
+            default = default_branch(bare)
+            # A fix is pushed to the branch with the pull request's head name.
+            # If that is the base or the default branch, the push would change
+            # the repository's main line without a review.
+            if branch in (pull.base, default):
+                return Outcome(Row(
+                    kind, repo, number, FAILED,
+                    detail=f"PR の head ブランチ ({branch}) は base または default ブランチと同じため、修正を push しません",
+                ))
             base_sha = remote_head(bare, branch)
+            protected = (pull.base, default)
+            # The failure was judged on this head. A newer one may not fail.
+            if pull.head_sha and base_sha != pull.head_sha:
+                return Outcome(Row(
+                    kind, repo, number, SKIPPED, detail="巡回の開始後に PR が更新されたため、今日は何もしません",
+                ))
         prepare_worktree(bare, worktree, base_sha)
     except GitError as exc:
         return Outcome(Row(kind, repo, number, FAILED, detail=str(exc)))
     try:
         return _work(
             target, worktree=worktree, run_dir=run_dir,
-            base_ref=base_ref, base_sha=base_sha, branch=branch, wait_ci=wait_ci,
+            base_ref=base_ref, base_sha=base_sha, branch=branch, wait_ci=wait_ci, protected=protected,
         )
     finally:
         try:

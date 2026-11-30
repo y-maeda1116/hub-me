@@ -42,6 +42,33 @@ class TestGuardBlocks(unittest.TestCase):
     def test_blocks_push_with_env_prefix(self):
         self.assert_blocked("GH_TOKEN=x git push --force")
 
+    def test_blocks_push_and_remote_behind_git_global_options(self):
+        for command in (
+            "git -C ../other push origin main", "git -c core.pager=cat push", "git --no-pager push",
+            "git --git-dir=/tmp/x/.git push origin HEAD", "git -C . remote add up https://example.test",
+            "git --work-tree=/tmp/x push", "git-push origin main",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked(command)
+
+    def test_blocks_git_config_and_inline_config(self):
+        # An alias or a credential helper set here could hide a push behind a harmless name.
+        for command in (
+            "git config user.name x", "git config --add alias.p '!git push origin main'",
+            "git -c alias.p='!git push origin main' p", "git -C . config credential.helper x",
+            "git --config-env=core.sshCommand=VAR log",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked(command)
+
+    def test_blocks_remote_shells_and_copy_tools(self):
+        for command in (
+            "ssh git@github.com", "scp -r . user@example.test:/x", "sftp user@example.test",
+            "nc example.test 443", "ncat example.test 443", "rsync -a ./ user@example.test:/srv/x",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked(command)
+
     def test_blocks_write_commands(self):
         for command in (
             "gh pr create --title x", "gh pr close 3", "gh pr comment 3 --body x", "gh pr edit 3",
@@ -68,6 +95,8 @@ class TestGuardAllows(unittest.TestCase):
             "gh issue view 40 --comments", "git status", "git commit -m 'fix: x'", "git log --oneline",
             "npm test", "npm install", "go test ./...", "uv run pytest", "gh label list",
             "grep -rn 'gh pr merge' docs", "echo 'do not git push here'",
+            "git -C .. status", "git --no-pager log", "git -C /tmp/x log --oneline", "git var -l",
+            "git commit -m 'fix: remote config'", "git checkout -b config", "curl -s localhost:3000/health",
         ):
             with self.subTest(command=command):
                 self.assert_allowed(command)

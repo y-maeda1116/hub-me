@@ -2,11 +2,13 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.collect import (
+    QUERY,
     Issue,
     PullRequest,
     build_sweep,
@@ -204,6 +206,15 @@ class TestBuildSweep(unittest.TestCase):
         self.assertEqual(sweep.pr_targets, [])
         self.assertEqual(sweep.excluded[0].reason, "draft")
 
+    def test_fork_pull_request_is_not_a_fix_target(self):
+        # Its head branch lives in another repository: the same name may be a
+        # branch here (even the default one), and a push would land there.
+        fork = replace(pr(9), cross_repository=True)
+        sweep = build_sweep([], [fork], repos=["alpha"], date=self.date)
+        self.assertEqual(sweep.pr_targets, [])
+        self.assertEqual([(e.repo, e.number, e.reason) for e in sweep.excluded],
+                         [("alpha", 9, "fork からの PR")])
+
     def test_pr_cap(self):
         prs = [pr(n) for n in (1, 2, 3, 4)]
         sweep = build_sweep([], prs, repos=["alpha"], date=self.date)
@@ -251,6 +262,14 @@ class TestParseNodes(unittest.TestCase):
         node = repo_node(issues=[(40, ())], closed_prs=[closed_pr("auto/issue-40-x", author="dependabot[bot]")])
         issues, _ = parse_nodes([node], ["alpha"], allowed_authors=frozenset({"y-maeda1116"}))
         self.assertFalse(issues[0].auto_rejected)
+
+    def test_reads_whether_a_pull_request_comes_from_a_fork(self):
+        node = repo_node(prs=[{**pr_node(3), "isCrossRepository": True}, pr_node(4)])
+        _, prs = parse_nodes([node], ["alpha"])
+        self.assertEqual([p.cross_repository for p in prs], [True, False])
+
+    def test_query_asks_whether_a_pull_request_comes_from_a_fork(self):
+        self.assertIn("isCrossRepository", QUERY)
 
     def test_long_digit_run_does_not_crash(self):
         body = "see #" + "9" * 5000 + " and #40"

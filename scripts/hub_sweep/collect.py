@@ -55,6 +55,7 @@ query($owner: String!, $cursor: String) {
             isDraft
             headRefName
             baseRefName
+            isCrossRepository
             author { login }
             closingIssuesReferences(first: 20) { nodes { number } }
             commits(last: 30) {
@@ -109,6 +110,7 @@ class PullRequest:
     mentions: tuple[int, ...]
     fix_commits: int
     draft: bool
+    cross_repository: bool = False  # the head branch lives in a fork
 
 
 @dataclass(frozen=True)
@@ -235,6 +237,7 @@ def _pr_from_node(repo: str, node: dict) -> PullRequest:
         mentions=mentions,
         fix_commits=fix_commits,
         draft=bool(node.get("isDraft")),
+        cross_repository=bool(node.get("isCrossRepository")),
     )
 
 
@@ -332,7 +335,13 @@ def build_sweep(
     failing = [pr for pr in prs
                if pr.author in allowed_authors and pr.rollup in FAILING_ROLLUP_STATES]
     for pr in sorted(failing, key=_sort_key):
-        if pr.draft:
+        # The fix goes to a branch of this repository by the head branch's
+        # name. For a fork that name belongs to someone else's branch, or to
+        # a branch of this repository that has nothing to do with the pull
+        # request (its default branch, say), so forks are left to a person.
+        if pr.cross_repository:
+            excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, "fork からの PR"))
+        elif pr.draft:
             excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, "draft"))
         elif pr.fix_commits >= fix_limit:
             excluded.append(Excluded("pr", pr.repo, pr.number, pr.title, f"修正回数の上限 ({fix_limit} 回) に到達"))

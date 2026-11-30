@@ -27,12 +27,17 @@ TASK_BLOCK = re.compile(r"<!-- task:(\w+) -->\n?(.*?)<!-- /task:\1 -->\n?", re.D
 
 KIND_LABELS = {"issue": "open issue への対応", "pr": "失敗している PR の修正"}
 
-# Credentials the agent must not inherit from the sweep's own process.
-TOKEN_VARIABLES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
-# Variables of whatever session started the sweep by hand (a Claude Code or
-# herdr tab). A launchd run has none of them, and the agent's run must not
-# depend on how the sweep was started.
-SESSION_PREFIXES = ("CLAUDE", "HERDR_")
+# Whole families the agent has no use for. Whatever session started the sweep
+# by hand (CLAUDE*, HERDR_*): a launchd run has none of it, and the agent's run
+# must not depend on how the sweep was started. gh and GitHub, git, ssh and
+# gpg: with the user's SSH agent or GIT_SSH_COMMAND, "git push" over ssh would
+# simply work. The few gh and git variables the agent does need are set below.
+DROPPED_PREFIXES = ("CLAUDE", "HERDR_", "GH_", "GITHUB_", "GIT_", "SSH_", "GPG")
+# Anything that is a credential by name. The model's own settings (ANTHROPIC_*)
+# are the one exception: without them the agent cannot run at all.
+CREDENTIAL = re.compile(
+    r"TOKEN|SECRET|PASSW(?:OR)?D|CREDENTIAL|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY", re.IGNORECASE
+)
 
 # Denied on top of the user's own settings. This is the second layer behind
 # agent_env: the agent has no GitHub credentials to misuse in the first place.
@@ -86,6 +91,12 @@ DENY_RULES = (
     "Bash(pnpm publish:*)",
     "Bash(yarn publish:*)",
     "Bash(docker push:*)",
+    "Bash(ssh:*)",
+    "Bash(scp:*)",
+    "Bash(sftp:*)",
+    "Bash(rsync:*)",
+    "Bash(git config:*)",
+    "Bash(git -c:*)",
     "Read(~/.config/gh/**)",
     "Read(~/.ssh/**)",
     "Read(~/.gitconfig)",
@@ -117,17 +128,17 @@ class AgentResult:
 
 
 def agent_env(base: Mapping[str, str], gh_config_dir: Path) -> dict[str, str]:
-    """The agent's environment: like `base`, but without GitHub credentials.
+    """The agent's environment: `base` without anything that could write to GitHub.
 
     gh looks for its login in an empty GH_CONFIG_DIR, git gets no global or
-    system config and an empty credential helper, and neither may prompt.
-    Token variables of the sweep's own process are not passed on.
+    system config and an empty credential helper, and neither may prompt. No
+    key agent, no token and no other credential of the sweep's own process is
+    passed on.
     """
     env = {
         key: value for key, value in base.items()
-        if key not in TOKEN_VARIABLES
-        and not key.startswith(SESSION_PREFIXES)
-        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        if not key.startswith(DROPPED_PREFIXES)
+        and not (CREDENTIAL.search(key) and not key.startswith("ANTHROPIC_"))
     }
     env.update(
         GH_CONFIG_DIR=str(gh_config_dir),

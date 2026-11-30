@@ -16,7 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.agent import AgentResult
-from hub_sweep.collect import Excluded, PullRequest, Sweep, Target
+from hub_sweep.collect import Excluded, Issue, PullRequest, Sweep, Target
 from hub_sweep.config import RUN_DEADLINE_SECONDS, SweepPaths
 from hub_sweep.gh import GhError
 from hub_sweep.git import GitError, prepare_worktree, squash_commit
@@ -48,8 +48,14 @@ PUBLISHED = PublishResult(
 )
 
 
-def make_sweep(targets=(), *, prs=(), excluded=()) -> Sweep:
-    return Sweep(date="2026-11-30", repos=["alpha", "beta"], issues=[], prs=list(prs),
+ISSUE_OBJ = Issue(
+    repo="alpha", number=40, title="Guard require", url=ISSUE.url, created_at="2026-10-01T00:00:00Z",
+    author="stranger", labels=(),
+)
+
+
+def make_sweep(targets=(), *, prs=(), excluded=(), issues=()) -> Sweep:
+    return Sweep(date="2026-11-30", repos=["alpha", "beta"], issues=list(issues), prs=list(prs),
                  targets=list(targets), excluded=list(excluded))
 
 
@@ -173,7 +179,7 @@ class TestProcessTarget(unittest.TestCase):
         sleeper.start()
         self.addCleanup(sleeper.stop)
         self.mocks["default_branch"].return_value = "main"
-        self.mocks["remote_head"].return_value = "a" * 40
+        self.mocks["remote_head"].return_value = PR_OBJ.head_sha
         self.mocks["_ref_exists"].return_value = False
         self.mocks["run_agent"].return_value = (DONE, {})
         self.mocks["publish_issue"].return_value = PUBLISHED
@@ -199,7 +205,7 @@ class TestProcessTarget(unittest.TestCase):
         publish = self.mocks["publish_issue"].call_args.kwargs
         self.assertEqual(
             (publish["repo"], publish["issue_number"], publish["base_ref"], publish["base_sha"]),
-            ("alpha", 40, "main", "a" * 40),
+            ("alpha", 40, "main", PR_OBJ.head_sha),
         )
         self.assertTrue(publish["branch"].startswith("auto/issue-40-guard-require"), publish["branch"])
         self.assertIs(publish["result"], DONE)
@@ -211,7 +217,7 @@ class TestProcessTarget(unittest.TestCase):
         self.assertEqual(Path(agent["worktree"]), self.area.work / "alpha")
         # the agent works in a fresh checkout of main, not in a directory that does not exist
         self.mocks["prepare_worktree"].assert_called_once_with(
-            self.area.repos / "alpha", self.area.work / "alpha", "a" * 40
+            self.area.repos / "alpha", self.area.work / "alpha", PR_OBJ.head_sha
         )
         self.assertEqual(agent["timeout"], 45 * 60)
         self.assertEqual((run_dir / "prompt.md").read_text(encoding="utf-8"), agent["prompt"])
@@ -256,7 +262,8 @@ class TestProcessTarget(unittest.TestCase):
         self.assertEqual(outcome.row.outcome, "修正を push")
         self.assertEqual((outcome.row.kind, outcome.row.repo, outcome.row.number), ("pr", "beta", 32))
         fix = self.mocks["publish_fix"].call_args.kwargs
-        self.assertEqual((fix["pr_number"], fix["branch"], fix["base_sha"]), (32, "fix/ci", "a" * 40))
+        self.assertEqual((fix["pr_number"], fix["branch"], fix["base_sha"]), (32, "fix/ci", PR_OBJ.head_sha))
+        self.assertEqual(fix["protected"], ("main", "main"))  # the pull request's base, the default branch
         context = self.mocks["write_pr_context"].call_args.kwargs
         self.assertEqual([check.name for check in context["failed_checks"]], ["build"])
         self.mocks["publish_issue"].assert_not_called()
@@ -269,6 +276,27 @@ class TestProcessTarget(unittest.TestCase):
         self.mocks["remote_head"].side_effect = GitError("ブランチ fix/ci が見つかりません")
         outcome = self.run_target(PR)
         self.assertEqual((outcome.row.outcome, outcome.row.detail), ("失敗", "ブランチ fix/ci が見つかりません"))
+        self.mocks["run_agent"].assert_not_called()
+        self.mocks["publish_fix"].assert_not_called()
+
+    def test_pr_named_after_the_default_branch_is_refused_before_the_agent_runs(self):
+        # A pull request from a fork can be named after this repository's
+        # default branch. A fix pushed there would be a direct push to main.
+        fork_pr = replace(PR_OBJ, repo="alpha", number=7, head="main")
+        target = Target("pr", "alpha", 7, "From a fork", f"{BASE}/alpha/pull/7")
+        self.sweep = make_sweep(prs=[fork_pr])
+        outcome = self.run_target(target)
+        self.assertEqual(outcome.row.outcome, "失敗")
+        self.assertIn("default", outcome.row.detail)
+        self.mocks["run_agent"].assert_not_called()
+        self.mocks["publish_fix"].assert_not_called()
+
+    def test_pr_that_moved_since_the_sweep_started_is_left_alone(self):
+        # The failing state was judged on the old head; tomorrow sees the new one.
+        moved = replace(PR_OBJ, head_sha="c" * 40)
+        self.sweep = make_sweep(prs=[moved])
+        outcome = self.run_target(PR)
+        self.assertEqual(outcome.row.outcome, "対応せず")
         self.mocks["run_agent"].assert_not_called()
         self.mocks["publish_fix"].assert_not_called()
 
@@ -380,7 +408,7 @@ class TestCmdRun(CmdRunCase):
 
     def test_dry_run_collects_and_prints_but_touches_nothing(self):
         self.mocks["collect"].return_value = make_sweep(
-            [ISSUE, PR], prs=[PR_OBJ],
+            [ISSUE, PR], prs=[PR_OBJ], issues=[ISSUE_OBJ],
             excluded=[Excluded("issue", "alpha", 3, "Old", "除外ラベル: wontfix")],
         )
         code, out = self.run_cmd(dry_run=True)
@@ -388,7 +416,8 @@ class TestCmdRun(CmdRunCase):
         for name in ("post_report", "process_target", "rerun_failed", "_clean_work"):
             self.mocks[name].assert_not_called()
         self.assertFalse(self.stamp.exists())
-        for expected in ("dry-run", "[alpha#40](", "[beta#32](", "### 対象外", "除外ラベル: wontfix"):
+        for expected in ("dry-run", "[alpha#40](", "[beta#32](", "### 対象外", "除外ラベル: wontfix",
+                         "issue alpha#40 (by stranger) Guard require", f"pr beta#32 (by {PR_OBJ.author}) Fix CI"):
             self.assertIn(expected, out)
 
     def test_dry_run_collect_error_prints_the_failure_without_posting(self):
@@ -572,7 +601,8 @@ class TestProcessTargetOnGit(unittest.TestCase):
         self.assertEqual(len(git_in(self.bare, "worktree", "list").splitlines()), 1)
         self.assertEqual(git_in(self.origin, "rev-parse", "HEAD"), main)  # nothing reached the origin from here
 
-    def publish_fix(self, *, worktree, repo, pr_number, branch, base_sha, result):
+    def publish_fix(self, *, worktree, repo, pr_number, branch, base_sha, result, protected=()):
+        self.seen["protected"] = protected
         sha, files = squash_commit(
             worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Fix: {repo}#{pr_number}"
         )
@@ -586,15 +616,19 @@ class TestProcessTargetOnGit(unittest.TestCase):
         git_in(self.origin, "add", "-A")
         git_in(self.origin, "commit", "-q", "-m", "ci: old")
         head = git_in(self.origin, "rev-parse", "HEAD")
+        git_in(self.origin, "checkout", "-q", "main")  # as on GitHub: HEAD is the default branch
         with (
             patch("hub_sweep.target.write_pr_context"),
             patch("hub_sweep.target.fetch_checks", return_value=[]),
             patch("hub_sweep.target.publish_fix", side_effect=self.publish_fix),
         ):
-            outcome = process_target(PR, sweep=make_sweep(prs=[PR_OBJ]), area=self.area, date="2026-11-30")
+            outcome = process_target(
+                PR, sweep=make_sweep(prs=[replace(PR_OBJ, head_sha=head)]), area=self.area, date="2026-11-30"
+            )
         self.assertEqual(outcome.row.outcome, "修正を push")
         self.assertTrue(self.seen["checkout_is_real"])
         self.assertEqual((self.seen["started_from"], self.seen["branch"]), (head, "fix/ci"))
+        self.assertEqual(self.seen["protected"], ("main", "main"))
         bare = self.area.repos / "beta"
         self.assertEqual(git_in(bare, "log", "-1", "--format=%B", self.seen["sha"]),
                          "feat: add feature\n\nHub-Sweep-Fix: beta#32")
@@ -623,6 +657,18 @@ class TestMain(unittest.TestCase):
         with patch("hub_sweep.run.cmd_doctor", return_value=0) as doctor, patch("hub_sweep.run.setup_logging"):
             self.assertEqual(main(["doctor"]), 0)
         doctor.assert_called_once_with()
+
+    def test_install_and_uninstall_reach_the_schedule_module(self):
+        with (
+            patch("hub_sweep.run.cmd_install", return_value=0) as install,
+            patch("hub_sweep.run.cmd_uninstall", return_value=0) as uninstall,
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["install", "--print"]), 0)
+                self.assertEqual(main(["install"]), 0)
+                self.assertEqual(main(["uninstall"]), 0)
+        self.assertEqual([call.kwargs for call in install.call_args_list], [{"print_only": True}, {"print_only": False}])
+        uninstall.assert_called_once_with()
 
     def test_unknown_command_is_a_usage_error(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
