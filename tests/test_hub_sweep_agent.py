@@ -1,6 +1,7 @@
 """Tests for hub_sweep agent module."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -172,9 +173,16 @@ class TestParseResult(unittest.TestCase):
         write_json(self.path, {**DONE, "pr_title": "a\nb"})
         self.assertEqual(parse_result(self.path).status, "error")
 
-    def test_lists_are_coerced_to_strings(self):
-        write_json(self.path, {**DONE, "tests": ["npm test", 42]})
-        self.assertEqual(parse_result(self.path).tests, ("npm test", "42"))
+    def test_only_strings_count_as_tests(self):
+        # A number or null is not a command the agent ran. They used to become "42" and "None".
+        write_json(self.path, {**DONE, "tests": ["npm test", 42, None]})
+        self.assertEqual(parse_result(self.path).tests, ("npm test",))
+
+    def test_done_without_one_real_test_is_an_error(self):
+        write_json(self.path, {**DONE, "tests": [None, "  ", 42]})
+        result = parse_result(self.path)
+        self.assertEqual(result.status, "error")
+        self.assertIn("tests", result.detail)
 
 
 class TestRunAgent(unittest.TestCase):
@@ -240,6 +248,28 @@ class TestRunAgent(unittest.TestCase):
         result, _ = self.run_it(FakeProc(stdout=raw))
         self.assertEqual(result.status, "error")
         self.assertIn("上限", result.detail)
+
+    def test_a_done_file_from_a_run_that_ended_in_an_error_is_not_a_result(self):
+        # The agent wrote "done" and then went on until the turn limit, or
+        # crashed: the worktree may hold more than the file says was tested.
+        write_json(self.result, DONE)
+        for envelope in (
+            {"type": "result", "subtype": "error_max_turns", "is_error": True},
+            {"type": "result", "subtype": "error_during_execution", "is_error": True},
+            {"type": "result", "subtype": "success", "is_error": True},
+        ):
+            with self.subTest(envelope=envelope):
+                result, _ = self.run_it(FakeProc(stdout=json.dumps(envelope)))
+                self.assertEqual(result.status, "error")
+        # a run that ended well still hands over the file
+        result, _ = self.run_it(FakeProc(stdout=self.raw))
+        self.assertEqual(result.status, "done")
+
+    def test_the_error_subtype_stays_out_of_the_report(self):
+        # It comes from the agent's output, and the report is public. The log keeps it.
+        raw = json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True})
+        result, _ = self.run_it(FakeProc(stdout=raw))
+        self.assertEqual(result.detail, "エージェントがエラーで終了しました。詳細は巡回のログを参照")
 
     def test_unreadable_output_is_error_without_echoing_it(self):
         # Agent output may hold anything; it stays in the local log, not the report.
@@ -343,6 +373,15 @@ class TestWriteSettings(unittest.TestCase):
         for rule in ("Bash(gh pr reopen:*)", "Bash(gh config:*)", "Bash(gh run rerun:*)",
                      "Read(~/.config/gh/**)", "Read(~/.ssh/**)", "Read(~/.gitconfig)"):
             self.assertIn(rule, data["permissions"]["deny"])
+
+    def test_a_path_with_a_quote_keeps_the_hook_a_valid_command(self):
+        # A double quote in a path made the settings file invalid JSON, and
+        # with it the hook, the third layer of the agent's containment.
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = write_settings(Path('/pk"g'), Path(tmp), '/py"thon')
+            data = json.loads(settings.read_text(encoding="utf-8"))
+        command = data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(shlex.split(command), ['/py"thon', '/pk"g/guard.py'])
 
 
 if __name__ == "__main__":

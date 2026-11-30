@@ -185,7 +185,8 @@ def write_settings(package_dir: Path, out_dir: Path, python: str) -> Path:
     The hook needs absolute paths, so the file cannot live in the repository.
     """
     settings = out_dir / SETTINGS_NAME
-    hook = f'"{python}" "{package_dir / "guard.py"}"'
+    # Quoted the JSON way: a quote in a path must not break the file, and with it the hook.
+    hook = f"{json.dumps(str(python))} {json.dumps(str(package_dir / 'guard.py'))}"
     settings.write_text(
         json.dumps(
             {
@@ -267,7 +268,9 @@ def parse_result(path: Path) -> AgentResult:
         status=status,
         summary=_text(data, "summary"),
         reason=_text(data, "reason"),
-        tests=tuple(str(item).strip() for item in tests if str(item).strip()) if isinstance(tests, list) else (),
+        # Only strings are commands the agent ran; a number or null is not one.
+        tests=tuple(item.strip() for item in tests if isinstance(item, str) and item.strip())
+        if isinstance(tests, list) else (),
         commit_subject=_text(data, "commit_subject"),
         commit_body=_body(data, "commit_body"),
         pr_title=_text(data, "pr_title"),
@@ -307,7 +310,15 @@ def _failure_detail(raw: dict | None, tail: str) -> str:
     if subtype == "error_max_turns":
         return "エージェントがターン数の上限に達して停止しました"
     log.warning("agent ended with %s: %s", subtype, str(raw.get("result") or "")[-2000:])
-    return f"エージェントがエラーで終了しました ({subtype})。詳細は巡回のログを参照"
+    # The subtype stays in the log: the report is public, and this is the agent's output.
+    return "エージェントがエラーで終了しました。詳細は巡回のログを参照"
+
+
+def _ended_in_error(raw: dict | None) -> bool:
+    """True when the agent's own final message says the run failed."""
+    if not raw:
+        return False
+    return bool(raw.get("is_error")) or str(raw.get("subtype") or "").startswith("error")
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -367,7 +378,9 @@ def run_agent(
         return AgentResult(status="error", detail=f"エージェントが {timeout // 60} 分以内に終了しませんでした"), None
     raw = parse_output(stdout or "")
     session_id = str(raw.get("session_id") or "") if raw else ""
-    if result_path.exists():
+    # A result file is this run's result only when the run ended well. After
+    # writing "done" the agent may have gone on changing the worktree.
+    if result_path.exists() and not _ended_in_error(raw):
         result = parse_result(result_path)
         return (replace(result, session_id=session_id) if session_id else result), raw
     return AgentResult(status="error", detail=_failure_detail(raw, (stderr or "") + (stdout or "")),
