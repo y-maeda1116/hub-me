@@ -54,15 +54,23 @@ DRY_RUN_NOTE = "dry-run: 対象の収集だけをしました。PR の作成・p
 def due_now(
     now: dt.datetime, last_run_date: str | None, *, hour: int = SCHEDULE_HOUR, minute: int = SCHEDULE_MINUTE
 ) -> bool:
-    """True when today's sweep has not run and the clock reached hour:minute."""
+    """True when today's sweep has not run and the clock reached hour:minute.
+
+    A stamp dated ahead of today is not a sweep that ran (see read_stamp):
+    only today's date counts as done.
+    """
     today = now.date().isoformat()
-    if last_run_date and last_run_date >= today:
+    if last_run_date == today:
         return False
     return (now.hour, now.minute) >= (hour, minute)
 
 
 def read_stamp(path: Path) -> str | None:
-    """The date of the last sweep, or None when there was none."""
+    """The date of the last sweep, or None when there was none.
+
+    The file is written by the sweep alone, but the sweep's agent runs as the
+    same user and may have changed it; callers do not trust a date ahead of today.
+    """
     try:
         text = path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -325,9 +333,12 @@ def cmd_run(
         if not acquired:
             log.warning("別の巡回が動いているため、今回は何もしません")
             return 0
-        if not force and not due_now(started, read_stamp(area.state / STAMP_NAME)):
+        last = read_stamp(area.state / STAMP_NAME)
+        if not force and not due_now(started, last):
             log.info("not due: %s is already swept or it is before %02d:%02d", date, SCHEDULE_HOUR, SCHEDULE_MINUTE)
             return 0
+        if last and last > date:
+            log.warning("last-run stamp was dated %s, ahead of today; it was changed, so today's sweep runs", last)
         return _sweep(
             area, date=date, started=started, selected=selected, dry_run=dry_run, wait_ci=wait_ci, clock=clock,
         )

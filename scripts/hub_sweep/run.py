@@ -22,12 +22,18 @@ from hub_sweep.sweep import LOG_NAME, cmd_run
 
 
 def setup_logging(log_dir: Path) -> None:
-    """Log to the sweep's own file, which launchd's output goes to as well."""
+    """Log to the sweep's own file and to stderr, which launchd's output goes to as well.
+
+    A run by hand sees "not due" and every error on the terminal; before,
+    those went to the file only.
+    """
     log_dir.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(log_dir / LOG_NAME, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = RotatingFileHandler(log_dir / LOG_NAME, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    file_handler.setFormatter(formatter)
     package = logging.getLogger("hub_sweep")
-    package.addHandler(handler)
+    package.addHandler(file_handler)
+    package.addHandler(logging.StreamHandler(sys.stderr))
     package.setLevel(logging.INFO)
 
 

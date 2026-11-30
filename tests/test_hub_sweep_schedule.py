@@ -58,18 +58,20 @@ class TestJobPath(unittest.TestCase):
 
 
 class TestBootstrapScript(unittest.TestCase):
-    def test_updates_the_checkout_and_starts_run_py(self):
+    def test_clones_a_fresh_checkout_and_starts_run_py(self):
         script = bootstrap_script(state=STATE, python=PYTHON)
         for expected in (
             "set -eu",
             "mkdir -p '/tmp/state/logs'",
             "repo='/tmp/state/repo'",
-            'git clone --quiet https://github.com/y-maeda1116/hub-me.git "$repo"',
-            'git -C "$repo" fetch --quiet origin main',
-            'git -C "$repo" checkout --quiet --detach origin/main',
+            "git clone --quiet 'https://github.com/y-maeda1116/hub-me.git' \"$fresh\"",
             f"exec '{PYTHON}' \"$repo/scripts/hub_sweep/run.py\" run",
         ):
             self.assertIn(expected, script)
+        # yesterday's checkout is replaced, never updated in place
+        self.assertIn('rm -rf "$repo"', script)
+        for stale in ("fetch ", "reset ", "checkout ", "clean "):
+            self.assertNotIn(stale, script)
 
     def test_waits_quietly_until_run_py_is_on_main(self):
         script = bootstrap_script(state=STATE, python=PYTHON)
@@ -83,6 +85,75 @@ class TestBootstrapScript(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stderr)
         self.assertIn("mkdir -p '/tmp/it'\"'\"'s \"state\"/logs'", script)
         self.assertIn("exec '/opt/py thon' ", script)
+
+
+class TestBootstrapRun(unittest.TestCase):
+    """The launchd script run for real, with a local repository standing in for hub-me."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.hub = self.tmp / "hub"
+        self.hub.mkdir()
+        self.git(self.hub, "init", "-q", "-b", "main")
+        (self.hub / "README.md").write_text("hub-me\n")
+        (self.hub / "scripts" / "hub_sweep").mkdir(parents=True)
+        (self.hub / "scripts" / "hub_sweep" / "run.py").write_text("# on main\n")
+        self.git(self.hub, "add", "-A")
+        self.git(self.hub, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "chore: init")
+        self.state = self.tmp / "state"
+        self.marker = self.tmp / "hook-ran"
+
+    def git(self, cwd, *args):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env)
+
+    def run_script(self, url=None, **options):
+        values = dict(url=self.hub.as_uri() if url is None else url, pause=0)
+        script = bootstrap_script(state=self.state, python="/bin/echo", **{**values, **options})
+        return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=120)
+
+    def test_clones_a_fresh_checkout_and_starts_run_py(self):
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, f"{self.state}/repo/scripts/hub_sweep/run.py run\n")
+        self.assertEqual((self.state / "repo" / "README.md").read_text(), "hub-me\n")
+        self.assertFalse((self.state / "repo.new").exists())
+
+    def test_yesterdays_checkout_is_never_reused(self):
+        # The sweep's agent runs as this user and could have left a hook or a
+        # setting in the checkout launchd runs from. It is thrown away whole.
+        old = self.state / "repo"
+        hooks = old / ".git" / "hooks"
+        hooks.mkdir(parents=True)
+        (old / "leftover.txt").write_text("from yesterday\n")
+        (old / ".git" / "config").write_text("[core]\n\tfsmonitor = touch %s\n" % self.marker)
+        hook = hooks / "post-checkout"
+        hook.write_text(f"#!/bin/sh\ntouch '{self.marker}'\n")
+        hook.chmod(0o755)
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((old / "leftover.txt").exists())
+        self.assertFalse(hook.exists())
+        self.assertNotIn("fsmonitor", (old / ".git" / "config").read_text())
+        self.assertFalse(self.marker.exists())
+
+    def test_clone_is_retried_and_the_day_is_reported_lost(self):
+        done = self.run_script(url=self.tmp / "nowhere" / "hub-me.git", attempts=3)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("attempt 3 of 3", done.stderr)
+        self.assertIn("did not run", done.stderr)
+        self.assertFalse((self.state / "repo").exists())
+        self.assertFalse((self.state / "repo.new").exists())
+
+    def test_no_run_py_on_main_yet_is_nothing_to_do(self):
+        (self.hub / "scripts" / "hub_sweep" / "run.py").unlink()
+        self.git(self.hub, "add", "-A")
+        self.git(self.hub, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "chore: gone")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("nothing to do", done.stdout)
+        self.assertNotIn("run.py run", done.stdout)  # /bin/echo never got to start it
 
 
 class TestBuildJob(unittest.TestCase):

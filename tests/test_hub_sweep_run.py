@@ -3,6 +3,7 @@ import contextlib
 import datetime as dt
 import fcntl
 import io
+import logging
 import os
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ from hub_sweep.publish import PublishResult, commit_message
 from hub_sweep.report import Row
 from hub_sweep.rerun import Check
 from hub_sweep.doctor import cmd_doctor
-from hub_sweep.run import main
+from hub_sweep.run import main, setup_logging
 from hub_sweep.sweep import _clean_work, cmd_run, due_now, parse_only, read_stamp, restrict, write_stamp
 from hub_sweep.target import Outcome, branch_name, process_target
 
@@ -94,6 +95,11 @@ class TestDueNow(unittest.TestCase):
     def test_due_after_a_day_without_a_run(self):
         # The Mac was asleep at 9:00 and woke up later, or missed a whole day.
         self.assertTrue(due_now(dt.datetime(2026, 11, 30, 15, 0), "2026-11-28"))
+
+    def test_a_stamp_from_the_future_does_not_stop_the_sweep(self):
+        # The agent runs as this user and could have written the stamp. A date
+        # ahead of today is a changed stamp, not a sweep that already ran.
+        self.assertTrue(due_now(dt.datetime(2026, 11, 30, 9, 0), "2999-01-01"))
 
 
 class TestStamp(unittest.TestCase):
@@ -451,6 +457,13 @@ class TestCmdRun(CmdRunCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.mocks["post_report"].call_count, 1)
 
+    def test_a_stamp_from_the_future_is_replaced_by_todays(self):
+        write_stamp(self.stamp, "2999-01-01")
+        code, _ = self.run_cmd()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mocks["collect"].call_count, 1)
+        self.assertEqual(read_stamp(self.stamp), "2026-11-30")
+
     def test_a_sweep_that_is_already_running_is_not_started_twice(self):
         self.stamp.parent.mkdir(parents=True)
         with open(self.area.state / "lock", "w") as held:
@@ -660,6 +673,26 @@ class TestProcessTargetOnGit(unittest.TestCase):
         self.assertFalse(self.worktree.exists())
         self.assertFalse(self.bare.exists())
         self.assertFalse((self.tmp / "hook-ran").exists())
+
+
+class TestSetupLogging(unittest.TestCase):
+    def test_log_lines_also_go_to_stderr(self):
+        # A run by hand must show "not due" and errors on the terminal, not
+        # only in the log file.
+        logger = logging.getLogger("hub_sweep")
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        buffer = io.StringIO()
+        with patch.object(sys, "stderr", buffer):
+            setup_logging(tmp / "logs")
+        try:
+            self.assertIn(buffer, [getattr(handler, "stream", None) for handler in logger.handlers])
+            logger.error("not due")
+        finally:
+            for handler in list(logger.handlers):
+                logger.removeHandler(handler)
+                handler.close()
+        self.assertIn("not due", buffer.getvalue())
 
 
 class TestMain(unittest.TestCase):

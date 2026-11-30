@@ -1,9 +1,9 @@
 """The launchd job: what it runs, when, and how to register or remove it.
 
 launchd starts the job every day at 9:00 and once when it is loaded (at
-login, or when the Mac wakes after sleeping through 9:00). The job brings a
-private checkout of hub-me up to date and starts `run.py run`, which decides
-by itself whether today's sweep is still due.
+login, or when the Mac wakes after sleeping through 9:00). The job clones
+hub-me afresh and starts `run.py run`, which decides by itself whether
+today's sweep is still due.
 """
 import logging
 import os
@@ -22,6 +22,8 @@ log = logging.getLogger("hub_sweep.schedule")
 
 HUB_URL = f"https://github.com/{OWNER}/{HUB_REPO}.git"
 LAUNCHD_LOG = "launchd.log"
+CLONE_ATTEMPTS = 5
+CLONE_PAUSE_SECONDS = 5 * 60
 # launchd gives a job almost no environment. These are added when they exist.
 BASE_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -45,19 +47,37 @@ def _quote(text: str) -> str:
     return "'" + str(text).replace("'", "'\"'\"'") + "'"
 
 
-def bootstrap_script(*, state: Path, python: str) -> str:
-    """The shell script launchd runs: update the private checkout, start run.py."""
+def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: int = CLONE_ATTEMPTS,
+                     pause: int = CLONE_PAUSE_SECONDS) -> str:
+    """The shell script launchd runs: clone hub-me afresh, start run.py.
+
+    Every day gets a new clone. The sweep's agent runs as this user and could
+    have left a hook or a setting in yesterday's checkout; thrown away whole,
+    nothing of it runs with the user's credentials the next morning.
+    """
     return "\n".join([
         "set -eu",
         f"mkdir -p {_quote(state / 'logs')}",
         f"repo={_quote(state / 'repo')}",
-        'if [ ! -d "$repo/.git" ]; then',
-        f'  git clone --quiet {HUB_URL} "$repo"',
-        "fi",
-        'git -C "$repo" reset --quiet --hard',
-        'git -C "$repo" fetch --quiet origin main',
-        'git -C "$repo" checkout --quiet --detach origin/main',
-        'git -C "$repo" clean --quiet -fd',
+        'fresh="$repo.new"',
+        "attempt=1",
+        "# A failed clone is tried again: a short outage of GitHub must not cost the day.",
+        "while :; do",
+        '  rm -rf "$fresh"',
+        f'  if git clone --quiet {_quote(url)} "$fresh"; then break; fi',
+        "  if [ \"$attempt\" -ge "
+        f"{attempts} ]; then",
+        "    echo \"$(date '+%Y-%m-%d %H:%M:%S') cannot clone "
+        f"{url} (attempt $attempt of {attempts}); hub-sweep did not run today\" >&2",
+        "    exit 1",
+        "  fi",
+        "  echo \"$(date '+%Y-%m-%d %H:%M:%S') clone attempt $attempt of "
+        f"{attempts} failed; trying again in {pause} s\" >&2",
+        "  attempt=$((attempt + 1))",
+        f"  sleep {pause}",
+        "done",
+        'rm -rf "$repo"',
+        'mv "$fresh" "$repo"',
         'if [ ! -f "$repo/scripts/hub_sweep/run.py" ]; then',
         '  echo "$(date \'+%Y-%m-%d %H:%M:%S\') hub-me main has no scripts/hub_sweep/run.py yet; nothing to do"',
         "  exit 0",
