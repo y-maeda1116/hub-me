@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from .agent import AgentResult
 from .config import CONVENTIONAL_SUBJECT, FIX_TRAILER, ISSUE_TRAILER, OWNER, PR_TITLE_PREFIX
 from .gh import GhError, gh
-from .git import GitError, push, squash_commit
+from .git import GitError, check_bare, push, repo_url, squash_commit
 from .rerun import wait_for_checks
 from .safe_text import for_public
 
@@ -79,7 +79,13 @@ def _why_not(result: AgentResult) -> str | None:
 
 def publish_issue(
     *,
-    worktree, repo: str, issue_number: int, branch: str, base_ref: str, base_sha: str,
+    worktree,
+    bare,
+    repo: str,
+    issue_number: int,
+    branch: str,
+    base_ref: str,
+    base_sha: str,
     result: AgentResult,
 ) -> PublishResult:
     """Commit the agent's changes on top of main and open a pull request for the issue."""
@@ -87,9 +93,11 @@ def publish_issue(
     if problem:
         return PublishResult("failed", detail=problem)
     trailer_line = f"{ISSUE_TRAILER}: {repo}#{issue_number}"
+    url = repo_url(repo)
     try:
+        check_bare(bare, url)
         sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
-        push(worktree, f"{sha}:refs/heads/{branch}")
+        push(worktree, url, f"{sha}:refs/heads/{branch}")
         url, number = create_pr(
             repo=repo, head=branch, base=base_ref,
             title=build_pr_title(result.pr_title or result.commit_subject),
@@ -104,6 +112,7 @@ def publish_issue(
 def publish_fix(
     *,
     worktree,
+    bare,
     repo: str,
     pr_number: int,
     branch: str,
@@ -124,9 +133,11 @@ def publish_fix(
     if problem:
         return PublishResult("failed", detail=problem)
     trailer_line = f"{FIX_TRAILER}: {repo}#{pr_number}"
+    url = repo_url(repo)
     try:
+        check_bare(bare, url)
         sha, files = squash_commit(worktree, base_sha, commit_message(result), trailer=trailer_line)
-        push(worktree, f"{sha}:refs/heads/{branch}")
+        push(worktree, url, f"{sha}:refs/heads/{branch}")
     except (GitError, GhError) as exc:
         return PublishResult("failed", detail=str(exc))
     return PublishResult("published", pr_number=pr_number, commit_sha=sha,

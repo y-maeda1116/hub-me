@@ -105,6 +105,10 @@ class RepoCase(unittest.TestCase):
         self.bare = self.tmp / "alpha.git"
         ensure_bare_clone(self.origin.as_uri(), self.bare)
         self.worktree = self.tmp / "work" / "alpha"
+        # the clones are of a local "origin", which stands in for GitHub
+        url = patch("hub_sweep.publish.repo_url", return_value=self.origin.as_uri())
+        url.start()
+        self.addCleanup(url.stop)
 
     def change(self, name="a.txt", text="a\n"):
         (self.worktree / name).write_text(text)
@@ -113,13 +117,27 @@ class RepoCase(unittest.TestCase):
 @patch("hub_sweep.publish.create_pr", return_value=(PR_URL, 7))
 class TestPublishIssue(RepoCase):
     def publish(self, result, **kwargs):
-        values = dict(worktree=self.worktree, repo="alpha", issue_number=40,
+        values = dict(worktree=self.worktree, bare=self.bare, repo="alpha", issue_number=40,
                       branch="auto/issue-40-x", base_ref="main", base_sha=self.base, result=result)
         return publish_issue(**{**values, **kwargs})
 
     def setUp(self):
         super().setUp()
         self.base = prepare_worktree(self.bare, self.worktree, remote_head(self.bare, "main"))
+
+    def test_push_destination_changed_in_the_clone_is_not_published(self, create_pr_mock):
+        # The agent works as this user and can write into the bare clone.
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        git_in(elsewhere, "init", "-q", "--bare")
+        git_in(self.bare, "config", "remote.origin.pushurl", elsewhere.as_uri())
+        self.change()
+        result = self.publish(done_result())
+        self.assertEqual(result.status, "failed")
+        self.assertIn("remote.origin.pushurl", result.detail)
+        create_pr_mock.assert_not_called()
+        self.assertEqual(git_in(elsewhere, "branch", "--list", "auto/issue-40-x"), "")
+        self.assertEqual(git_in(self.origin, "branch", "--list", "auto/issue-40-x"), "")
 
     def test_issue_publishes_branch_and_pr(self, create_pr_mock):
         self.change()
@@ -179,7 +197,7 @@ class TestPublishFix(RepoCase):
         self.base = prepare_worktree(self.bare, self.worktree, remote_head(self.bare, "pr-12"))
 
     def publish(self, result):
-        return publish_fix(worktree=self.worktree, repo="alpha", pr_number=12,
+        return publish_fix(worktree=self.worktree, bare=self.bare, repo="alpha", pr_number=12,
                            branch="pr-12", base_sha=self.base, result=result)
 
     def test_fix_publishes_commit_to_pr_branch(self):
@@ -197,7 +215,7 @@ class TestPublishFix(RepoCase):
         # there would change main without a review.
         main = git_in(self.origin, "rev-parse", "main")
         self.change()
-        result = publish_fix(worktree=self.worktree, repo="alpha", pr_number=12, branch="main",
+        result = publish_fix(worktree=self.worktree, bare=self.bare, repo="alpha", pr_number=12, branch="main",
                              base_sha=self.base, result=done_result(commit_subject="fix: ci"),
                              protected=("main",))
         self.assertEqual(result.status, "failed")

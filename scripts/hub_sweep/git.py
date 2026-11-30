@@ -4,6 +4,7 @@ Everything here runs against the sweep's own area under state_root(): bare
 clones in repos/, worktrees in work/. The user's checkouts are never touched.
 """
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -20,16 +21,28 @@ class GitError(RuntimeError):
     """Raised when a git command fails or a change is refused."""
 
 
+# The sweep's own git commands run no hook, whatever the clone says. The agent
+# runs as this user and may have left a hook in a clone or pointed git at one
+# (`npm install` with husky sets core.hooksPath); none of them may run with the
+# user's credentials when the sweep commits and pushes.
+NO_HOOKS = ("-c", f"core.hooksPath={os.devnull}")
+
+
 def git(*args: str, cwd: Path | None = None, check: bool = True, input_text: str | None = None) -> str:
     """Run `git <args>` and return stdout without trailing whitespace."""
-    result = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-        input=input_text,
-    )
+    try:
+        result = subprocess.run(
+            ["git", *NO_HOOKS, *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            input=input_text,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args[:3])} timed out after {exc.timeout} s") from exc
+    except OSError as exc:
+        raise GitError(f"git {' '.join(args[:3])} could not run: {exc.strerror}") from exc
     if check and result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[:500]
         raise GitError(f"git {' '.join(args[:3])} failed (rc={result.returncode}): {detail}")
@@ -40,8 +53,55 @@ def repo_url(repo: str) -> str:
     return f"https://github.com/{OWNER}/{repo}.git"
 
 
+# What `git clone --bare` writes into config, plus core.hooksPath, which
+# `npm install` with husky sets. Any other setting could change where a push
+# goes or make git run something.
+EXPECTED_KEYS = frozenset({
+    "core.repositoryformatversion", "core.filemode", "core.bare", "core.ignorecase",
+    "core.precomposeunicode", "core.logallrefupdates", "core.hookspath",
+    "remote.origin.url", "remote.origin.fetch",
+})
+
+
+def check_bare(bare: Path, url: str) -> None:
+    """Raise GitError unless the bare clone is still as `git clone --bare` left it.
+
+    The agent works as this user and so can write into the clone. Before the
+    sweep uses it, there must be no hook but git's samples and no setting but
+    the ones a clone comes with, and the clone must still be of `url`.
+    """
+    hooks = bare / "hooks"
+    planted = sorted(p.name for p in hooks.iterdir() if p.suffix != ".sample") if hooks.is_dir() else []
+    if planted:
+        raise GitError(f"クローンの hooks に巡回が置いていないファイルがあるため使いません: {', '.join(planted)}")
+    keys = [line.split("=", 1)[0].lower() for line in git("config", "--local", "--list", cwd=bare).splitlines()]
+    unexpected = sorted(set(keys) - EXPECTED_KEYS)
+    if unexpected:
+        raise GitError(f"クローンの git の設定に巡回が書いていない項目があるため使いません: {', '.join(unexpected)}")
+    if git("config", "--local", "--get", "remote.origin.url", cwd=bare) != url:
+        raise GitError("クローンの remote.origin.url が巡回が clone したものと違うため使いません")
+
+
+def discard(path: Path) -> None:
+    """Delete a clone or worktree the agent may have changed. A symlink goes, its target stays."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
 def ensure_bare_clone(url: str, path: Path) -> None:
-    """Clone `url` as a bare repository once, then bring it up to date."""
+    """Clone `url` as a bare repository once, then bring it up to date.
+
+    A clone that is no longer as cloned (see check_bare) is replaced by a
+    fresh one: nothing the agent may have left in it is used a second day.
+    """
+    if (path / "HEAD").exists():
+        try:
+            check_bare(path, url)
+        except GitError as exc:
+            log.warning("cloning %s again: %s", path, exc)
+            discard(path)
     if not (path / "HEAD").exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         git("clone", "--bare", "--quiet", url, str(path))
@@ -88,6 +148,18 @@ def remove_worktree(bare: Path, worktree: Path) -> None:
     if worktree.exists():
         shutil.rmtree(worktree)
     git("worktree", "prune", cwd=bare, check=False)
+
+
+def clear_worktree(bare: Path, worktree: Path, url: str) -> None:
+    """Remove a worktree the agent worked in. A clone that was changed goes with it."""
+    try:
+        check_bare(bare, url)
+    except GitError as exc:
+        log.warning("discarding %s and its worktree: %s", bare, exc)
+        discard(bare)
+        discard(worktree)
+        return
+    remove_worktree(bare, worktree)
 
 
 def prepare_worktree(bare: Path, worktree: Path, start: str) -> str:
@@ -156,10 +228,14 @@ def squash_commit(worktree: Path, base: str, message: str, *, trailer: str = "")
     text = message.strip()
     if trailer:
         text = f"{text}\n\n{trailer}"
-    git("commit", "--quiet", "--cleanup=whitespace", "-F", "-", cwd=worktree, input_text=f"{text}\n")
+    git("commit", "--no-verify", "--quiet", "--cleanup=whitespace", "-F", "-", cwd=worktree, input_text=f"{text}\n")
     return git("rev-parse", "HEAD", cwd=worktree), len(staged)
 
 
-def push(worktree: Path, refspec: str) -> None:
-    """`git push origin <refspec>` from the worktree. A rejected push raises GitError."""
-    git("push", "--quiet", "origin", refspec, cwd=worktree)
+def push(worktree: Path, url: str, refspec: str) -> None:
+    """`git push <url> <refspec>` from the worktree. A rejected push raises GitError.
+
+    By URL and not by remote name, and with no hook: no setting of the clone
+    the agent worked in can send the push anywhere else.
+    """
+    git("push", "--no-verify", "--quiet", url, refspec, cwd=worktree)

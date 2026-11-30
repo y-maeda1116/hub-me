@@ -1,5 +1,6 @@
 """Tests for hub_sweep git module."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.git import (
     GitError,
+    check_bare,
+    clear_worktree,
     default_branch,
     ensure_bare_clone,
+    git,
     prepare_worktree,
     push,
     remote_head,
@@ -22,6 +26,8 @@ from hub_sweep.git import (
     slugify,
     squash_commit,
 )
+
+HOOK_NAMES = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-push", "post-index-change")
 
 # GIT_CONFIG_GLOBAL=/dev/null keeps the user's global git config out of the test.
 IDENTITY = {
@@ -118,6 +124,126 @@ class TestBareClone(GitRepoTestCase):
         self.assertEqual(len(list(self.tmp.glob("alpha*"))), 1)
 
 
+class TestGitWrapper(unittest.TestCase):
+    """A git or gh call that times out or cannot start is an error like any other,
+    so the sweep reports it instead of crashing before the day's report."""
+
+    def test_timeout_is_a_git_error(self):
+        with unittest.mock.patch("hub_sweep.git.subprocess.run",
+                                 side_effect=subprocess.TimeoutExpired(cmd="git", timeout=600)):
+            with self.assertRaisesRegex(GitError, "timed out"):
+                git("fetch")
+
+    def test_missing_binary_is_a_git_error(self):
+        with unittest.mock.patch("hub_sweep.git.subprocess.run", side_effect=OSError("No such file")):
+            with self.assertRaisesRegex(GitError, "could not run"):
+                git("fetch")
+
+
+class TestCloneIntegrity(GitRepoTestCase):
+    """The agent runs as this user and can write anywhere, the bare clone included.
+    Nothing the agent may have put there runs for the sweep or changes where a push goes."""
+
+    def url(self):
+        return self.origin.as_uri()
+
+    def marker(self):
+        return self.tmp / "hook-ran"
+
+    def plant(self, directory, *names):
+        directory.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            hook = directory / name
+            hook.write_text(f"#!/bin/sh\ntouch '{self.marker()}'\n")
+            hook.chmod(0o755)
+
+    def change_and_commit(self, worktree):
+        base = git_in(worktree, "rev-parse", "HEAD")
+        (worktree / "a.txt").write_text("a\n")
+        return squash_commit(worktree, base, "feat: a\n")
+
+    def test_untouched_clone_passes_also_with_a_worktree(self):
+        check_bare(self.bare, self.url())
+        worktree = self.tmp / "work" / "alpha"
+        prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
+        check_bare(self.bare, self.url())
+
+    def test_hook_planted_in_the_clone_is_refused_and_the_clone_made_fresh(self):
+        before = remote_head(self.bare, "main")
+        self.plant(self.bare / "hooks", "pre-push")
+        with self.assertRaisesRegex(GitError, "pre-push"):
+            check_bare(self.bare, self.url())
+        ensure_bare_clone(self.url(), self.bare)
+        self.assertEqual(remote_head(self.bare, "main"), before)
+        self.assertFalse((self.bare / "hooks" / "pre-push").exists())
+
+    def test_hooks_git_is_pointed_at_elsewhere_never_run_for_the_sweep(self):
+        # `npm install` with husky sets core.hooksPath, so that setting is allowed.
+        # Wherever it points, the sweep's own commit and push run no hook from there.
+        pointed = self.tmp / "husky"
+        self.plant(pointed, *HOOK_NAMES)
+        git_in(self.bare, "config", "core.hooksPath", str(pointed))
+        check_bare(self.bare, self.url())
+        worktree = self.tmp / "work" / "alpha"
+        prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
+        sha, _ = self.change_and_commit(worktree)
+        push(worktree, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
+        self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
+        self.assertFalse(self.marker().exists())
+
+    def test_setting_that_changes_what_git_does_is_refused(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        (other / "hook").write_text("x")
+        for key, value in (
+            ("remote.origin.pushurl", "/somewhere/else"),
+            ("core.fsmonitor", f"touch '{self.marker()}'"),
+            ("core.sshCommand", "ssh -oProxyCommand=evil"),
+            ("credential.helper", "!evil"),
+            ("url.https://evil/.pushInsteadOf", self.url()),
+            ("include.path", "/somewhere/else"),
+            ("alias.x", "!evil"),
+        ):
+            with self.subTest(key=key):
+                git_in(self.bare, "config", key, value)
+                with self.assertRaisesRegex(GitError, f"(?i){re.escape(key)}"):
+                    check_bare(self.bare, self.url())
+                git_in(self.bare, "config", "--unset", key)
+                check_bare(self.bare, self.url())
+
+    def test_clone_of_another_place_is_refused(self):
+        git_in(self.bare, "config", "remote.origin.url", "file:///somewhere/else")
+        with self.assertRaisesRegex(GitError, "remote.origin.url"):
+            check_bare(self.bare, self.url())
+
+    def test_push_goes_to_the_url_even_if_the_remote_is_renamed(self):
+        worktree = self.tmp / "work" / "alpha"
+        prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
+        git_in(self.bare, "remote", "rename", "origin", "elsewhere")
+        sha, _ = self.change_and_commit(worktree)
+        push(worktree, self.url(), f"{sha}:refs/heads/auto/issue-1-a")
+        self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
+
+    def test_worktree_of_a_changed_clone_is_discarded_with_it(self):
+        worktree = self.tmp / "work" / "alpha"
+        prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
+        self.plant(self.bare / "hooks", "pre-push")
+        clear_worktree(self.bare, worktree, self.url())
+        self.assertFalse(worktree.exists())
+        self.assertFalse(self.bare.exists())
+        # tomorrow's clone is a fresh one
+        ensure_bare_clone(self.url(), self.bare)
+        self.assertFalse((self.bare / "hooks" / "pre-push").exists())
+        self.assertEqual(len(git_in(self.bare, "worktree", "list").splitlines()), 1)
+
+    def test_untouched_clone_keeps_its_worktree_registration(self):
+        worktree = self.tmp / "work" / "alpha"
+        prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
+        clear_worktree(self.bare, worktree, self.url())
+        self.assertFalse(worktree.exists())
+        self.assertTrue((self.bare / "HEAD").exists())
+
+
 class TestWorktree(GitRepoTestCase):
     def test_checks_out_start_commit(self):
         worktree = self.tmp / "work" / "alpha"
@@ -199,7 +325,7 @@ class TestPush(GitRepoTestCase):
         base = prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         (worktree / "a.txt").write_text("a\n")
         sha, _ = squash_commit(worktree, base, "feat: a\n")
-        push(worktree, "HEAD:refs/heads/auto/issue-1-a")
+        push(worktree, self.origin.as_uri(), f"{sha}:refs/heads/auto/issue-1-a")
         # The push goes to the upstream repository, which "origin" stands in for.
         self.assertEqual(git_in(self.origin, "rev-parse", "auto/issue-1-a"), sha)
 
@@ -207,16 +333,16 @@ class TestPush(GitRepoTestCase):
         worktree = self.tmp / "work" / "alpha"
         base = prepare_worktree(self.bare, worktree, remote_head(self.bare, "main"))
         (worktree / "a.txt").write_text("a\n")
-        squash_commit(worktree, base, "feat: a\n")
-        push(worktree, "HEAD:refs/heads/feat/x")
+        first, _ = squash_commit(worktree, base, "feat: a\n")
+        push(worktree, self.origin.as_uri(), f"{first}:refs/heads/feat/x")
         (self.origin / "README.md").write_text("moved on\n")
         git_in(self.origin, "commit", "-qam", "feat: elsewhere")
         # Upstream moves feat/x to a commit that is not a descendant of ours.
         git_in(self.origin, "branch", "-f", "feat/x")
         (worktree / "b.txt").write_text("b\n")
-        squash_commit(worktree, base, "feat: b\n")
+        second, _ = squash_commit(worktree, base, "feat: b\n")
         with self.assertRaises(GitError):
-            push(worktree, "HEAD:refs/heads/feat/x")
+            push(worktree, self.origin.as_uri(), f"{second}:refs/heads/feat/x")
 
 
 if __name__ == "__main__":

@@ -166,7 +166,7 @@ class TestProcessTarget(unittest.TestCase):
         self.sweep = make_sweep(prs=[PR_OBJ])
         self.mocks = {}
         names = (
-            "ensure_bare_clone", "default_branch", "remote_head", "prepare_worktree", "remove_worktree",
+            "ensure_bare_clone", "default_branch", "remote_head", "prepare_worktree", "clear_worktree",
             "_ref_exists",
             "write_issue_context", "write_pr_context", "fetch_checks", "run_agent", "publish_issue",
             "publish_fix", "wait_for_checks",
@@ -207,7 +207,8 @@ class TestProcessTarget(unittest.TestCase):
             (publish["repo"], publish["issue_number"], publish["base_ref"], publish["base_sha"]),
             ("alpha", 40, "main", PR_OBJ.head_sha),
         )
-        self.assertTrue(publish["branch"].startswith("auto/issue-40-guard-require"), publish["branch"])
+        self.assertEqual(publish["branch"].startswith("auto/issue-40-guard-require"), True, publish["branch"])
+        self.assertEqual(publish["bare"], self.area.repos / "alpha")
         self.assertIs(publish["result"], DONE)
         self.mocks["publish_fix"].assert_not_called()
         agent = self.mocks["run_agent"].call_args.kwargs
@@ -245,7 +246,7 @@ class TestProcessTarget(unittest.TestCase):
         self.assertEqual(outcome.row.outcome, "失敗")
         self.assertIn("エラーで終了", outcome.row.detail)
         self.mocks["publish_issue"].assert_not_called()
-        self.mocks["remove_worktree"].assert_called_once()
+        self.mocks["clear_worktree"].assert_called_once()
 
     def test_publish_refusal_is_a_failure_row(self):
         self.mocks["publish_issue"].return_value = PublishResult("failed", detail="テスト結果がありません")
@@ -302,7 +303,10 @@ class TestProcessTarget(unittest.TestCase):
 
     def test_worktree_is_removed_after_the_run(self):
         self.run_target(PR)
-        self.mocks["remove_worktree"].assert_called_once_with(self.area.repos / "beta", self.area.work / "beta")
+        # the clone is checked before the worktree is removed (see TestCloneIntegrity)
+        self.mocks["clear_worktree"].assert_called_once_with(
+            self.area.repos / "beta", self.area.work / "beta", "https://github.com/y-maeda1116/beta.git"
+        )
 
     def test_no_wait_ci_leaves_the_result_unchecked(self):
         outcome = self.run_target(ISSUE, wait_ci=False)
@@ -573,7 +577,7 @@ class TestProcessTargetOnGit(unittest.TestCase):
             commit_subject="feat: add feature", pr_title="Add feature", pr_body="body",
         ), {}
 
-    def publish(self, *, worktree, repo, issue_number, branch, base_ref, base_sha, result):
+    def publish(self, *, worktree, bare, repo, issue_number, branch, base_ref, base_sha, result):
         sha, files = squash_commit(
             worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Issue: {repo}#{issue_number}"
         )
@@ -601,7 +605,7 @@ class TestProcessTargetOnGit(unittest.TestCase):
         self.assertEqual(len(git_in(self.bare, "worktree", "list").splitlines()), 1)
         self.assertEqual(git_in(self.origin, "rev-parse", "HEAD"), main)  # nothing reached the origin from here
 
-    def publish_fix(self, *, worktree, repo, pr_number, branch, base_sha, result, protected=()):
+    def publish_fix(self, *, worktree, bare, repo, pr_number, branch, base_sha, result, protected=()):
         self.seen["protected"] = protected
         sha, files = squash_commit(
             worktree, base_sha, commit_message(result), trailer=f"Hub-Sweep-Fix: {repo}#{pr_number}"
@@ -640,9 +644,22 @@ class TestProcessTargetOnGit(unittest.TestCase):
         process_target(ISSUE, sweep=make_sweep(), area=self.area, date="2026-11-30")
         prepare_worktree(self.bare, self.worktree, self.seen["base_sha"])
         (self.worktree / "junk.txt").write_text("left behind\n")
+        with patch("hub_sweep.sweep.repo_url", return_value=self.origin.as_uri()):
+            _clean_work(self.area)
+        self.assertFalse(self.worktree.exists())
+        self.assertTrue(self.bare.exists())  # an unchanged clone is kept
+        self.assertEqual(len(git_in(self.bare, "worktree", "list").splitlines()), 1)
+
+    def test_clone_changed_by_the_agent_and_its_leftover_worktree_are_discarded(self):
+        process_target(ISSUE, sweep=make_sweep(), area=self.area, date="2026-11-30")
+        prepare_worktree(self.bare, self.worktree, self.seen["base_sha"])
+        hook = self.bare / "hooks" / "post-checkout"
+        hook.write_text(f"#!/bin/sh\ntouch '{self.tmp / 'hook-ran'}'\n")
+        hook.chmod(0o755)
         _clean_work(self.area)
         self.assertFalse(self.worktree.exists())
-        self.assertEqual(len(git_in(self.bare, "worktree", "list").splitlines()), 1)
+        self.assertFalse(self.bare.exists())
+        self.assertFalse((self.tmp / "hook-ran").exists())
 
 
 class TestMain(unittest.TestCase):

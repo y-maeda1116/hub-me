@@ -26,7 +26,7 @@ from .config import (
     SweepPaths,
     paths,
 )
-from .git import GitError, git, remove_worktree
+from .git import GitError, clear_worktree, git, repo_url
 from .gh import GhError
 from .report import (
     DEFERRED,
@@ -133,7 +133,7 @@ def _clean_work(area: SweepPaths) -> None:
         bare = area.repos / path.name
         try:
             if (bare / "HEAD").exists():
-                remove_worktree(bare, path)
+                clear_worktree(bare, path, repo_url(path.name))
             else:
                 shutil.rmtree(path)
         except GitError:

@@ -25,12 +25,12 @@ from .context import write_issue_context, write_pr_context
 from .gh import GhError
 from .git import (
     GitError,
+    clear_worktree,
     default_branch,
     ensure_bare_clone,
     git,
     prepare_worktree,
     remote_head,
-    remove_worktree,
     repo_url,
     slugify,
 )
@@ -93,6 +93,7 @@ def _work(
     target: Target,
     *,
     worktree: Path,
+    bare: Path,
     run_dir: Path,
     base_ref: str,
     base_sha: str,
@@ -148,14 +149,14 @@ def _work(
         return Outcome(Row(kind, repo, number, SKIPPED, detail=result.reason), session_id)
     if kind == "issue":
         published = publish_issue(
-            worktree=worktree, repo=repo, issue_number=number,
+            worktree=worktree, bare=bare, repo=repo, issue_number=number,
             branch=branch, base_ref=base_ref, base_sha=base_sha, result=result,
         )
         outcome, pull_number = CREATED, published.pr_number
     else:
         published = publish_fix(
-            worktree=worktree, repo=repo, pr_number=number, branch=branch, base_sha=base_sha,
-            result=result, protected=protected,
+            worktree=worktree, bare=bare, repo=repo, pr_number=number, branch=branch,
+            base_sha=base_sha, result=result, protected=protected,
         )
         outcome, pull_number = FIXED, number
     if published.status != "published":
@@ -212,11 +213,13 @@ def process_target(
         return Outcome(Row(kind, repo, number, FAILED, detail=str(exc)))
     try:
         return _work(
-            target, worktree=worktree, run_dir=run_dir,
+            target, worktree=worktree, bare=bare, run_dir=run_dir,
             base_ref=base_ref, base_sha=base_sha, branch=branch, wait_ci=wait_ci, protected=protected,
         )
     finally:
+        # Whatever became of the target, nothing the agent may have left in the
+        # clone is used again: a changed clone is discarded here.
         try:
-            remove_worktree(bare, worktree)
+            clear_worktree(bare, worktree, repo_url(repo))
         except GitError as exc:
             log.warning("cannot remove worktree %s: %s", worktree, exc)
