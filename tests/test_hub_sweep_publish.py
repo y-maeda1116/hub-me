@@ -18,6 +18,7 @@ from hub_sweep.publish import (
     PublishResult,
     build_pr_body,
     build_pr_title,
+    commit_message,
     create_pr,
     publish_fix,
     publish_issue,
@@ -56,6 +57,11 @@ class TestPrText(unittest.TestCase):
         self.assertEqual(build_pr_title("題名"), "[auto] 題名")
         self.assertEqual(build_pr_title("[auto] 題名"), "[auto] 題名")
 
+    def test_title_is_posted_as_public_text(self):
+        # It goes out under the owner's name: no mention to notify, no token.
+        self.assertEqual(build_pr_title("cc @someone"), "[auto] cc `@someone`")
+        self.assertEqual(build_pr_title("key ghp_" + "a" * 30), "[auto] key ***")
+
     def test_body_gets_closes_when_missing(self):
         body = build_pr_body("変更内容。", 40, "Hub-Sweep-Issue: alpha#40")
         self.assertTrue(body.startswith("Closes #40\n\n変更内容。"))
@@ -70,6 +76,32 @@ class TestPrText(unittest.TestCase):
     def test_body_keeps_existing_closes(self):
         body = build_pr_body("Closes #40\n\n変更内容。", 40, "Hub-Sweep-Issue: alpha#40")
         self.assertEqual(body.count("Closes #40"), 1)
+
+    def test_body_cannot_close_another_issue(self):
+        # "Closes #5" would close issue 5 when the owner merges this pull request.
+        body = build_pr_body("Closes #5\n\n変更内容。\nfixes #6", 40, "Hub-Sweep-Issue: alpha#40")
+        self.assertTrue(body.startswith("Closes #40\n\n変更内容。"))
+        self.assertNotIn("#5", body)
+        self.assertNotIn("#6", body)
+
+
+class TestCommitText(unittest.TestCase):
+    def test_trailers_and_closing_lines_do_not_reach_the_commit(self):
+        # A Co-authored-by trailer is shown as a co-author and notifies; a
+        # closing line acts on another issue when the change is merged.
+        result = done_result(commit_body=(
+            "変更の説明\n\nCo-authored-by: Victim <1234+victim@users.noreply.github.com>\n"
+            "Closes #5\n\nほかの説明\n\nSigned-off-by: Someone <s@example.com>"
+        ))
+        self.assertEqual(commit_message(result), "fix: guard require\n\n変更の説明\n\nほかの説明")
+
+    def test_ordinary_lines_stay(self):
+        # A line that starts with a closing keyword and holds "#5" is dropped on
+        # purpose: GitHub may read it as closing issue 5.
+        result = done_result(commit_body="close the menu on blur\nthe width of #5 is fixed\nrefix of x")
+        self.assertEqual(
+            commit_message(result), "fix: guard require\n\nclose the menu on blur\nthe width of #5 is fixed\nrefix of x"
+        )
 
 
 class TestCreatePr(unittest.TestCase):
@@ -178,6 +210,21 @@ class TestPublishIssue(RepoCase):
         result = self.publish(done_result())
         self.assertEqual(result.status, "failed")
         create_pr_mock.assert_not_called()
+
+    def test_token_in_commit_text_or_title_is_never_published(self, create_pr_mock):
+        token = "ghp_" + "a" * 30
+        for field, value in (
+            ("commit_subject", f"fix: use {token}"),
+            ("commit_body", f"token: {token}"),
+            ("pr_title", f"see {token}"),
+        ):
+            with self.subTest(field=field):
+                self.change(f"{field}.txt")
+                result = self.publish(done_result(**{field: value}))
+                self.assertEqual(result.status, "failed")
+                self.assertIn("トークン", result.detail)
+                create_pr_mock.assert_not_called()
+                self.assertEqual(git_in(self.origin, "branch", "--list", "auto/issue-40-x"), "")
 
     @patch("hub_sweep.publish.push", side_effect=GitError("rejected"))
     def test_rejected_push_is_reported_as_failed(self, _push_mock, create_pr_mock):

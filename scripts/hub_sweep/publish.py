@@ -13,7 +13,7 @@ from .config import CONVENTIONAL_SUBJECT, FIX_TRAILER, ISSUE_TRAILER, OWNER, PR_
 from .gh import GhError, gh
 from .git import GitError, check_bare, push, repo_url, squash_commit
 from .rerun import wait_for_checks
-from .safe_text import for_public
+from .safe_text import SECRET_PATTERN, for_public
 
 log = logging.getLogger("hub_sweep.publish")
 
@@ -30,7 +30,8 @@ class PublishResult:
 
 
 def build_pr_title(title: str) -> str:
-    title = title.strip()
+    """The pull request's title. It goes out under the owner's name, so it is public text."""
+    title = for_public(title)
     return title if title.startswith(PR_TITLE_PREFIX) else PR_TITLE_PREFIX + title
 
 
@@ -39,18 +40,31 @@ def _closes(issue_number: int) -> re.Pattern:
     return re.compile(rf"(?im)^\s*(?:{words})\s+#\s*{issue_number}(?!\d)")
 
 
+# A line that closes an issue. For any issue but the one the pull request is
+# for, it would close that issue when the owner merges.
+CLOSING_LINE = re.compile(r"(?im)^\s*(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\b[^#\n]*#\s*(\d+)(?!\d)[^\n]*\n?")
+# Trailers GitHub shows and acts on. The sweep files its own trailer.
+AGENT_TRAILER = re.compile(r"(?im)^\s*(?:co-authored-by|signed-off-by)\s*:[^\n]*\n?")
+
+
 def build_pr_body(body: str, issue_number: int, trailer: str) -> str:
-    text = for_public(body)
+    def keep_own(match: re.Match) -> str:
+        return match.group(0) if int(match.group(1)) == issue_number else ""
+
+    text = for_public(CLOSING_LINE.sub(keep_own, body))
     if not _closes(issue_number).search(text):
         text = f"Closes #{issue_number}\n\n{text}" if text else f"Closes #{issue_number}"
     return f"{text}\n\n---\n\n自動巡回 (hub-sweep) による PR です。merge は管理者が行います。\n\n{trailer}"
 
 
 def commit_message(result: AgentResult) -> str:
-    """Subject and body as the agent wrote them; the trailer is added by git."""
+    """Subject and body as the agent wrote them, without trailer lines and without
+    lines that close an issue; the sweep's own trailer is added by git."""
+    body = CLOSING_LINE.sub("", AGENT_TRAILER.sub("", result.commit_body))
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
     parts = [result.commit_subject.strip()]
-    if result.commit_body.strip():
-        parts.append(result.commit_body.strip())
+    if body:
+        parts.append(body)
     return "\n\n".join(parts)
 
 
@@ -72,6 +86,8 @@ def _why_not(result: AgentResult) -> str | None:
         return result.detail or result.reason or f"status が done ではありません ({result.status})"
     if not result.tests:
         return "テスト結果がありません"
+    if SECRET_PATTERN.search(f"{result.commit_subject}\n{result.commit_body}\n{result.pr_title}"):
+        return "commit メッセージまたは PR タイトルにトークンらしき文字列が含まれるため公開しません"
     if not CONVENTIONAL_SUBJECT.fullmatch(result.commit_subject.strip()):
         return f"commit_subject が Conventional Commits の形式ではありません: {result.commit_subject!r}"
     return None
