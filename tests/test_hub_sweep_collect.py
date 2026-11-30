@@ -228,6 +228,28 @@ class TestBuildSweep(unittest.TestCase):
         sweep = build_sweep([], [pr(10, author="dependabot[bot]")], repos=["alpha"], date=self.date)
         self.assertEqual([t.number for t in sweep.pr_targets], [10])
 
+    def test_a_failing_dependabot_pr_from_github_is_a_target(self):
+        # GraphQL names the bot "dependabot", without the "[bot]" that gh and
+        # the REST API show. Unchanged, it matched no allowed author, and a
+        # failing Dependabot pull request was never looked at.
+        node = repo_node(prs=[{**pr_node(10), "author": {"login": "dependabot", "__typename": "Bot"}}])
+        issues, prs = parse_nodes([node], ["alpha"])
+        self.assertEqual(prs[0].author, "dependabot[bot]")
+        self.assertEqual([t.number for t in build_sweep(issues, prs, repos=["alpha"], date=self.date).pr_targets], [10])
+        # every author is asked what it is
+        self.assertEqual(QUERY.count("author { login __typename }"), 3)
+
+    def test_other_names_are_left_alone(self):
+        node = repo_node(
+            issues=[(1, ())],
+            prs=[{**pr_node(10), "author": {"login": "someone", "__typename": "User"}},
+                 {**pr_node(11), "author": {"login": "renovate", "__typename": "Bot"}},
+                 pr_node(12)],
+        )
+        issues, prs = parse_nodes([node], ["alpha"])
+        self.assertEqual(issues[0].author, "y-maeda1116")
+        self.assertEqual([p.author for p in prs], ["someone", "renovate[bot]", "y-maeda1116"])
+
     def test_draft_pr_excluded(self):
         sweep = build_sweep([], [pr(10, draft=True)], repos=["alpha"], date=self.date)
         self.assertEqual(sweep.pr_targets, [])

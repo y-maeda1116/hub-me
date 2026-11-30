@@ -22,7 +22,7 @@ from .repos import parse_repo_table
 BASE_URL = f"https://github.com/{OWNER}"
 
 # Node budgets: GitHub caps a query at 500,000 possible nodes, so the nested
-# `first` sizes here add up to about 361,100. Raise one and the query is
+# `first` sizes here add up to about 376,000. Raise one and the query is
 # rejected as a whole.
 QUERY = """
 query($owner: String!, $cursor: String) {
@@ -40,12 +40,12 @@ query($owner: String!, $cursor: String) {
             title
             url
             createdAt
-            author { login }
+            author { login __typename }
             labels(first: 20) { nodes { name } }
           }
         }
         closedPullRequests: pullRequests(states: CLOSED, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) {
-          nodes { number headRefName isCrossRepository author { login } }
+          nodes { number headRefName isCrossRepository author { login __typename } }
         }
         pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: ASC}) {
           totalCount
@@ -59,7 +59,7 @@ query($owner: String!, $cursor: String) {
             headRefName
             baseRefName
             isCrossRepository
-            author { login }
+            author { login __typename }
             closingIssuesReferences(first: 20) { nodes { number } }
             commits(last: 30) {
               nodes {
@@ -177,6 +177,16 @@ def fetch_owner_repos(owner: str = OWNER) -> list[dict]:
         cursor = repositories["pageInfo"]["endCursor"]
 
 
+def _login(node: dict, key: str = "author") -> str:
+    """Who wrote a node. GraphQL names bots without the "[bot]" that gh and the
+    REST API show ("dependabot"), so it is put back and the names compare equal."""
+    who = node.get(key) or {}
+    login = who.get("login") or ""
+    if who.get("__typename") == "Bot" and login and not login.endswith("[bot]"):
+        login += "[bot]"
+    return login
+
+
 def _rejected_issues(node: dict, allowed_authors: frozenset[str]) -> set[int]:
     """Issue numbers whose sweep pull request was closed without a merge.
 
@@ -187,7 +197,7 @@ def _rejected_issues(node: dict, allowed_authors: frozenset[str]) -> set[int]:
     """
     rejected: set[int] = set()
     for pr in (node.get("closedPullRequests") or {}).get("nodes", []):
-        author = (pr.get("author") or {}).get("login") or ""
+        author = _login(pr)
         match = AUTO_BRANCH.match(pr.get("headRefName") or "")
         if match and not pr.get("isCrossRepository") and author in allowed_authors:
             rejected.add(int(match.group(1)))
@@ -195,7 +205,6 @@ def _rejected_issues(node: dict, allowed_authors: frozenset[str]) -> set[int]:
 
 
 def _issue_from_node(repo: str, node: dict, rejected: set[int]) -> Issue:
-    author = node.get("author") or {}
     labels = node.get("labels") or {}
     return Issue(
         repo=repo,
@@ -203,14 +212,13 @@ def _issue_from_node(repo: str, node: dict, rejected: set[int]) -> Issue:
         title=node.get("title") or "",
         url=node.get("url") or f"{BASE_URL}/{repo}/issues/{node['number']}",
         created_at=node.get("createdAt") or "",
-        author=author.get("login") or "",
+        author=_login(node),
         labels=tuple(sorted(label["name"] for label in labels.get("nodes", []) if label.get("name"))),
         auto_rejected=node["number"] in rejected,
     )
 
 
 def _pr_from_node(repo: str, node: dict, default_branch: str = "") -> PullRequest:
-    author = node.get("author") or {}
     number = node["number"]
     text = f"{node.get('title') or ''}\n{node.get('body') or ''}"
     closes = tuple(
@@ -233,7 +241,7 @@ def _pr_from_node(repo: str, node: dict, default_branch: str = "") -> PullReques
         url=node.get("url") or f"{BASE_URL}/{repo}/pull/{number}",
         head=node.get("headRefName") or "",
         base=node.get("baseRefName") or "",
-        author=author.get("login") or "",
+        author=_login(node),
         created_at=node.get("createdAt") or "",
         head_sha=head.get("oid") or "",
         rollup=rollup,
