@@ -25,6 +25,9 @@ AGENT_COMMAND = ("cc-cloud",)
 # Coding Plan is GLM-5.3-Flash, at about a quarter of GLM-5.4's credits.
 AGENT_MODEL = "glm-5.3-flash"
 CI_WAIT_SECONDS = 20 * 60
+# GitHub registers the checks of a new push a few seconds later. Waiting this
+# long before the first poll keeps an empty rollup from reading as "no checks".
+CI_SETTLE_SECONDS = 45
 RERUN_WAIT_SECONDS = 20 * 60
 RUN_DEADLINE_SECONDS = 4 * 60 * 60
 POLL_INTERVAL_SECONDS = 60
@@ -37,6 +40,10 @@ FIX_TRAILER = "Hub-Sweep-Fix"
 CONVENTIONAL_SUBJECT = re.compile(
     r"^(feat|fix|refactor|test|docs|chore|ci|build|perf)(\([^)\s]+\))?!?: \S.*"
 )
+
+# This package, and the hub-me checkout it is part of (where README.md is).
+PACKAGE_DIR = Path(__file__).resolve().parent
+REPO_ROOT = PACKAGE_DIR.parents[1]
 
 
 @dataclass(frozen=True)
