@@ -306,6 +306,39 @@ class TestInstall(CommandCase):
         self.assertIn("3.13", err)
         self.assertEqual(self.launched, [])
 
+    def test_a_load_that_fails_says_why_and_from_where_to_try_again(self):
+        # Seen for real: from a background session (a Claude Code tab) launchctl
+        # answers "125: Domain does not support specified action". The installer
+        # said "see the log", and nothing is logged.
+        def refusing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+                done.returncode = 125
+                done.stderr = "Bootstrap failed: 125: Domain does not support specified action\n"
+            return done
+
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=refusing):
+            code, out, err = self.run(cmd_install)
+        self.assertEqual(code, 1)
+        self.assertIn("125: Domain does not support specified action", err)
+        self.assertIn("Terminal", err)
+        # The job file is in place: the next login loads it.
+        self.assertTrue(self.job_file.exists())
+        self.assertIn("次の login", err)
+
+    def test_any_other_failed_load_says_what_launchctl_said(self):
+        def refusing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+                done.returncode, done.stderr = 5, "Bootstrap failed: 5: Input/output error\n"
+            return done
+
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=refusing):
+            code, _, err = self.run(cmd_install)
+        self.assertEqual(code, 1)
+        self.assertIn("5: Input/output error", err)
+        self.assertNotIn("Terminal", err)
+
 
 class TestUninstall(CommandCase):
     def test_unloads_and_removes_the_job(self):

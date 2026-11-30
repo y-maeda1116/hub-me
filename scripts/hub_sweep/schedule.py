@@ -122,15 +122,20 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def _launchctl(*args: str) -> bool:
+NO_GUI_DOMAIN = "Domain does not support specified action"
+
+
+def _launchctl(*args: str) -> tuple[bool, str]:
+    """Run a launchctl command: (it succeeded, what launchctl said otherwise)."""
     try:
         done = subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.warning("launchctl %s could not run: %s", args[0], exc)
-        return False
+        return False, f"launchctl {args[0]} を実行できませんでした: {exc}"
+    said = (done.stderr or done.stdout).strip()[:300]
     if done.returncode != 0:
-        log.info("launchctl %s: rc=%s %s", args[0], done.returncode, (done.stderr or done.stdout).strip()[:300])
-    return done.returncode == 0
+        log.info("launchctl %s: rc=%s %s", args[0], done.returncode, said)
+    return done.returncode == 0, said
 
 
 def cmd_install(*, print_only: bool = False) -> int:
@@ -167,9 +172,22 @@ def cmd_install(*, print_only: bool = False) -> int:
     if first:
         write_stamp(area.state / STAMP_NAME, local_date())
     _launchctl("bootout", f"{_domain()}/{LAUNCHD_LABEL}")
-    if not (_launchctl("bootstrap", _domain(), str(target))
-            and _launchctl("print", f"{_domain()}/{LAUNCHD_LABEL}")):
-        sys.stderr.write("エラー: launchd に登録できませんでした (詳細はログを参照)\n")
+    loaded, said = _launchctl("bootstrap", _domain(), str(target))
+    if loaded:
+        loaded, said = _launchctl("print", f"{_domain()}/{LAUNCHD_LABEL}")
+    if not loaded:
+        # The job file stays where it is: the next login loads it.
+        sys.stderr.write(
+            f"エラー: launchd に登録できませんでした: {said}\n"
+            "ジョブ定義は書き込まれています (次の login で読み込まれます)。\n"
+        )
+        if NO_GUI_DOMAIN in said:
+            # A background session (an agent's tab, ssh) has no gui domain.
+            sys.stderr.write(
+                "このセッションからは launchd の gui 領域を操作できません。"
+                "Terminal などログイン中の画面セッションで、次を実行してください:\n"
+                f"launchctl bootstrap {_domain()} {target}\n"
+            )
         return 1
     when = f"{SCHEDULE_HOUR:02d}:{SCHEDULE_MINUTE:02d}"
     sys.stdout.write(

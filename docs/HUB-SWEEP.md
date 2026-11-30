@@ -59,6 +59,10 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
 ```
 
 - ジョブ定義は `~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist` です
+- 登録は **Terminal などログイン中の画面セッションで実行してください**。バックグラウンドのセッション
+  (Claude Code のタブ、ssh など) からは launchd の `gui` 領域を操作できず、
+  `125: Domain does not support specified action` で登録に失敗します。そのときもジョブ定義は
+  書き込まれており、次の login で読み込まれます
 - ジョブは毎回 hub-me を `~/.local/share/hub-sweep/repo` に clone し直してから `run.py run` を
   起動します (`origin/main` の最新版です。`~/project/hub-me` は使いません)。
   前日の clone は使い回しません。エージェントは利用者と同じ権限で動くので、
