@@ -69,10 +69,11 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
   `.git/` に hook や設定を置かれる可能性があり、翌朝の git コマンドがそれを実行しないようにするためです
   そのため **9:00 の巡回は、この変更が main に merge された後から始まります**
   (merge 前は「何もすることがない」と書いて終わります)
-- clone に失敗したとき (GitHub の障害など) は 5 分おきに 5 回まで試し、すべて失敗したら
-  その日の巡回は走りません。`launchd.log` に「hub-sweep did not run today」と書かれます
-  (レポートは投稿されません)。その日の印は書かれないので、次に launchd がジョブを起動したとき
-  (login など) にまだ 9:00 を過ぎていれば走ります
+- clone に失敗したとき (GitHub の障害、ディスクの空き領域など) は 5 分おきに 5 回まで試し、
+  すべて失敗したらその日の巡回は走りません。`launchd.log` に「hub-sweep did not run today」と
+  書かれ、レポート用 issue が既にあれば「巡回が失敗しました」を 1 コメント投稿します
+  (issue がまだないときは投稿しません)。その日の印は書かれないので、次に launchd がジョブを
+  起動したとき (login など) にまだ 9:00 を過ぎていれば走ります
 - 登録した直後に launchd はジョブを 1 回起動します。今日まだ巡回していなかった場合は
   そこで巡回が走るので、**初回の登録時だけ今日を実行済みにして、最初の巡回は翌朝になります**。
   今すぐ試すときは手動実行を使ってください
@@ -106,6 +107,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-swee
 
 再開した瞬間にジョブが 1 回起動します (今日まだ巡回していなければ巡回します)。
 完全にやめるときは `install.sh --uninstall` です。作業領域 `~/.local/share/hub-sweep/` は残ります。
+launchd がジョブを解除したことを確認できたときだけジョブ定義を消します。確認できないとき
+(解除に失敗した、バックグラウンドのセッションから実行した) はジョブ定義を残して終了コード 1 で
+終わるので、Terminal からもう一度実行してください。
 
 ## 設定を変える
 
@@ -138,8 +142,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-swee
   名前に token / secret / key を含む環境変数を渡さず、push や `gh pr` などのコマンドも拒みます。
   GitHub に書き込むのはスクリプトだけです
 - エージェントが「完了した」と報告し、実行したテストが 1 つ以上あり、commit 題名が
-  Conventional Commits の形式のときだけ push します。`.env` や鍵ファイルなどが
-  変更に含まれるときは中止します
+  Conventional Commits の形式で、エージェントの実行が正常に終わったときだけ push します
+  (「完了」と書いた後もターン数の上限まで作業を続けた結果は使いません)。
+  `.env` や鍵ファイルなどが変更に含まれるときは中止します
 - エージェントの書いた PR タイトル・PR 本文・レポートは、トークンらしき文字列をマスクし、
   `@mention` を無効化してから出します。commit メッセージや PR タイトルにトークンらしき文字列が
   あれば公開しません。`Co-authored-by` などの trailer と、issue を close する旨の行 (`Closes #番号`)
@@ -148,7 +153,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-swee
   リポジトリの default ブランチと同じときは push しません
 - 巡回自身の git コマンドは hook を実行しません。push や commit の前に、bare クローンに
   hook や clone 時と違う設定 (`pushurl`、`core.fsmonitor` など) が無いかを確かめ、
-  変わっていれば何も push せずクローンを作り直します。push 先はリポジトリの URL 直指定です
+  変わっていれば何も push せずクローンを作り直します。push 先はリポジトリの URL 直指定です。
+  commit は bare クローンから作業ツリーのファイルだけを読んで作るので、エージェントが
+  作業ツリーの `.git` を書き換えても影響を受けません
 - `~/project` 配下の clone や作業ツリーには触りません。使うのは `~/.local/share/hub-sweep/` だけです
 
 ## できていないこと

@@ -124,7 +124,11 @@ commit メッセージと PR タイトルにトークンらしき文字列があ
   `npm install` (husky) が書く `core.hooksPath` は許す。変わっていれば何も publish せず、
   クローンを作り直す
 - push 先はリモート名ではなくリポジトリの URL
-- launchd のジョブは毎回 hub-me を clone し直す。前日の clone は使わない
+- commit は bare クローンから plumbing コマンド (`read-tree`、`add`、`write-tree`、`commit-tree`) で
+  作る。作業ツリーのファイルだけを読み、作業ツリー自身の `.git` は読まない (エージェントが
+  別のリポジトリへ向け替えることで、その設定を push に使われることを防ぐ)
+- launchd のジョブは毎回 hub-me を clone し直す。前日の clone は使わない。clone に 5 回
+  失敗したときは、起動スクリプトが `gh` でレポート用 issue に失敗を投稿する
 - 「実行済み」の印は今日の日付だけを有効とする。未来の日付は無視する
 
 ### 1 日 1 回
