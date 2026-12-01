@@ -156,11 +156,18 @@ def job_file() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 
 
-def _domain() -> str:
-    return f"gui/{os.getuid()}"
+def domain() -> str:
+    """The launchd domain the job lives in: the user's own, not the screen session's.
+
+    Only a shell in the screen session (Terminal) can reach `gui/<uid>`. An ssh
+    shell, and a tab of a tool started from one, cannot, and a Mac with no
+    screen never logs in to the screen session at all. `user/<uid>` is reached
+    from both.
+    """
+    return f"user/{os.getuid()}"
 
 
-NO_GUI_DOMAIN = "Domain does not support specified action"
+NO_USER_DOMAIN = "Domain does not support specified action"
 
 
 def _launchctl(*args: str) -> tuple[bool, str]:
@@ -209,22 +216,22 @@ def cmd_install(*, print_only: bool = False) -> int:
     first = not (area.state / STAMP_NAME).exists()
     if first:
         write_stamp(area.state / STAMP_NAME, local_date())
-    _launchctl("bootout", f"{_domain()}/{LAUNCHD_LABEL}")
-    loaded, said = _launchctl("bootstrap", _domain(), str(target))
+    _launchctl("bootout", f"{domain()}/{LAUNCHD_LABEL}")
+    loaded, said = _launchctl("bootstrap", domain(), str(target))
     if loaded:
-        loaded, said = _launchctl("print", f"{_domain()}/{LAUNCHD_LABEL}")
+        loaded, said = _launchctl("print", f"{domain()}/{LAUNCHD_LABEL}")
     if not loaded:
-        # The job file stays where it is: the next login loads it.
+        # The job file stays where it is; nothing loads it until this is run again.
         sys.stderr.write(
             f"エラー: launchd に登録できませんでした: {said}\n"
-            "ジョブ定義は書き込まれています (次の login で読み込まれます)。\n"
+            "ジョブ定義は書き込まれていますが、登録はまだです。\n"
         )
-        if NO_GUI_DOMAIN in said:
-            # A background session (an agent's tab, ssh) has no gui domain.
+        if NO_USER_DOMAIN in said:
+            # This shell cannot see the user's domain (a tool's sandboxed tab).
             sys.stderr.write(
-                "このセッションからは launchd の gui 領域を操作できません。"
-                "Terminal などログイン中の画面セッションで、次を実行してください:\n"
-                f"launchctl bootstrap {_domain()} {target}\n"
+                "このセッションからは launchd の user 領域を操作できません。"
+                "Mac に ssh でログインした shell で、次を実行してください:\n"
+                f"launchctl bootstrap {domain()} {target}\n"
             )
         return 1
     when = f"{SCHEDULE_HOUR:02d}:{SCHEDULE_MINUTE:02d}"
@@ -244,11 +251,11 @@ def cmd_uninstall() -> int:
     to try again from.
     """
     target = job_file()
-    job = f"{_domain()}/{LAUNCHD_LABEL}"
+    job = f"{domain()}/{LAUNCHD_LABEL}"
     unloaded, said = _launchctl("bootout", job)
     if not unloaded:
         loaded, more = _launchctl("print", job)
-        unseen = NO_GUI_DOMAIN in more  # this session cannot tell whether it is loaded
+        unseen = NO_USER_DOMAIN in more  # this session cannot tell whether it is loaded
         if loaded or unseen:
             sys.stderr.write(
                 f"エラー: launchd から解除できませんでした: {more if unseen else said}\n"
@@ -256,8 +263,8 @@ def cmd_uninstall() -> int:
             )
             if unseen:
                 sys.stderr.write(
-                    "このセッションからは launchd の gui 領域を操作できません。"
-                    "Terminal などログイン中の画面セッションで実行してください。\n"
+                    "このセッションからは launchd の user 領域を操作できません。"
+                    "Mac に ssh でログインした shell で実行してください。\n"
                 )
             return 1
     if target.exists():
