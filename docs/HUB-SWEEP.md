@@ -59,10 +59,12 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
 ```
 
 - ジョブ定義は `~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist` です
-- 登録は **Terminal などログイン中の画面セッションで実行してください**。バックグラウンドのセッション
-  (Claude Code のタブ、ssh など) からは launchd の `gui` 領域を操作できず、
-  `125: Domain does not support specified action` で登録に失敗します。そのときもジョブ定義は
-  書き込まれており、次の login で読み込まれます
+- 登録先は launchd の `user` 領域 (`user/<uid>`) です。ssh でログインした shell から登録できます。
+  画面セッションの `gui` 領域ではありません。そちらは ssh から操作できず (`125: Domain does not
+  support specified action`)、画面のない Mac では誰もログインしないため存在しません
+- 画面に誰もログインしていない Mac では、再起動してもジョブは読み込まれません。再起動後
+  (FileVault が有効ならロック解除後) に ssh でログインし、`install.sh` をもう一度実行してください
+  (`launchctl print user/$(id -u)/com.y-maeda1116.hub-sweep` で登録を確認できます)
 - ジョブは毎回 hub-me を `~/.local/share/hub-sweep/repo` に clone し直してから `run.py run` を
   起動します (`origin/main` の最新版です。`~/project/hub-me` は使いません)。
   前日の clone は使い回しません。エージェントは利用者と同じ権限で動くので、
@@ -83,7 +85,7 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
 今すぐ 1 回起動するには:
 
 ```sh
-launchctl kickstart -k gui/$(id -u)/com.y-maeda1116.hub-sweep
+launchctl kickstart -k user/$(id -u)/com.y-maeda1116.hub-sweep
 ```
 
 ## ログを見る
@@ -101,15 +103,15 @@ launchctl kickstart -k gui/$(id -u)/com.y-maeda1116.hub-sweep
 ## 停止する・再開する
 
 ```sh
-launchctl bootout gui/$(id -u)/com.y-maeda1116.hub-sweep                                   # 一時停止
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist   # 再開
+launchctl bootout user/$(id -u)/com.y-maeda1116.hub-sweep                                   # 一時停止
+launchctl bootstrap user/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist   # 再開
 ```
 
 再開した瞬間にジョブが 1 回起動します (今日まだ巡回していなければ巡回します)。
 完全にやめるときは `install.sh --uninstall` です。作業領域 `~/.local/share/hub-sweep/` は残ります。
 launchd がジョブを解除したことを確認できたときだけジョブ定義を消します。確認できないとき
-(解除に失敗した、バックグラウンドのセッションから実行した) はジョブ定義を残して終了コード 1 で
-終わるので、Terminal からもう一度実行してください。
+(解除に失敗した、このセッションから `user` 領域が見えない) はジョブ定義を残して終了コード 1 で
+終わるので、ssh でログインした shell からもう一度実行してください。
 
 ## 設定を変える
 

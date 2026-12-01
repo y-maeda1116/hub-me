@@ -296,8 +296,8 @@ class CommandCase(unittest.TestCase):
     def launchctl(self, argv, **options):
         self.launched.append(argv)
         done = subprocess.CompletedProcess(argv, 0, "", "")
-        if argv[1:] == ["print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"]:
-            done.returncode = 0 if any(call[1:3] == ["bootstrap", f"gui/{os.getuid()}"] for call in self.launched) else 113
+        if argv[1:] == ["print", f"user/{os.getuid()}/{LAUNCHD_LABEL}"]:
+            done.returncode = 0 if any(call[1:3] == ["bootstrap", f"user/{os.getuid()}"] for call in self.launched) else 113
         return done
 
     @property
@@ -322,10 +322,10 @@ class TestInstall(CommandCase):
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
         self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nunset GIT_DIR GIT_WORK_TREE"))
         calls = [call[1:3] for call in self.launched]
-        self.assertEqual(calls[0], ["bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
-        self.assertEqual(calls[1], ["bootstrap", f"gui/{os.getuid()}"])
+        self.assertEqual(calls[0], ["bootout", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
+        self.assertEqual(calls[1], ["bootstrap", f"user/{os.getuid()}"])
         self.assertEqual(self.launched[1][3], str(self.job_file))
-        self.assertEqual(calls[-1], ["print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
+        self.assertEqual(calls[-1], ["print", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
         self.assertIn("09:00", out)
 
     def test_first_load_does_not_start_a_sweep_right_away(self):
@@ -360,12 +360,12 @@ class TestInstall(CommandCase):
         self.assertEqual(self.launched, [])
 
     def test_a_load_that_fails_says_why_and_from_where_to_try_again(self):
-        # Seen for real: from a background session (a Claude Code tab) launchctl
+        # Seen for real: from a session that has no access to the domain launchctl
         # answers "125: Domain does not support specified action". The installer
         # said "see the log", and nothing is logged.
         def refusing(argv, **options):
             done = self.launchctl(argv, **options)
-            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+            if argv[1:3] == ["bootstrap", f"user/{os.getuid()}"]:
                 done.returncode = 125
                 done.stderr = "Bootstrap failed: 125: Domain does not support specified action\n"
             return done
@@ -374,15 +374,19 @@ class TestInstall(CommandCase):
             code, out, err = self.run(cmd_install)
         self.assertEqual(code, 1)
         self.assertIn("125: Domain does not support specified action", err)
-        self.assertIn("Terminal", err)
-        # The job file is in place: the next login loads it.
+        # The job is registered in the per-user domain, which an ssh shell can
+        # reach: the Mac this runs on has no screen and is only reached by ssh.
+        self.assertIn(f"launchctl bootstrap user/{os.getuid()}", err)
+        self.assertIn("ssh", err)
+        self.assertNotIn("Terminal", err)
+        # The job file is in place, but nothing loads it by itself.
         self.assertTrue(self.job_file.exists())
-        self.assertIn("次の login", err)
+        self.assertNotIn("次の login", err)
 
     def test_any_other_failed_load_says_what_launchctl_said(self):
         def refusing(argv, **options):
             done = self.launchctl(argv, **options)
-            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+            if argv[1:3] == ["bootstrap", f"user/{os.getuid()}"]:
                 done.returncode, done.stderr = 5, "Bootstrap failed: 5: Input/output error\n"
             return done
 
@@ -399,7 +403,7 @@ class TestUninstall(CommandCase):
         self.job_file.write_text("plist")
         code, out, err = self.run(cmd_uninstall)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.launched, [["launchctl", "bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"]])
+        self.assertEqual(self.launched, [["launchctl", "bootout", f"user/{os.getuid()}/{LAUNCHD_LABEL}"]])
         self.assertFalse(self.job_file.exists())
 
     def test_uninstalling_twice_is_fine(self):
@@ -420,14 +424,14 @@ class TestUninstall(CommandCase):
 
         self.launched.clear()
         with patch("hub_sweep.schedule.subprocess.run", side_effect=failing):
-            self.launched.append(["launchctl", "bootstrap", f"gui/{os.getuid()}"])  # as far as launchctl knows, it is loaded
+            self.launched.append(["launchctl", "bootstrap", f"user/{os.getuid()}"])  # as far as launchctl knows, it is loaded
             code, out, err = self.run(cmd_uninstall)
         self.assertEqual(code, 1)
         self.assertIn("5: Input/output error", err)
         self.assertTrue(self.job_file.exists())
 
     def test_uninstall_from_a_session_that_cannot_see_the_domain_keeps_the_job_file(self):
-        # launchctl could not say whether the job is loaded (a background session).
+        # launchctl could not say whether the job is loaded (this session cannot see the domain).
         self.job_file.parent.mkdir(parents=True)
         self.job_file.write_text("plist", encoding="utf-8")
 
@@ -442,7 +446,8 @@ class TestUninstall(CommandCase):
             code, out, err = self.run(cmd_uninstall)
         self.assertEqual(code, 1)
         self.assertIn("125: Domain does not support specified action", err)
-        self.assertIn("Terminal", err)
+        self.assertIn("ssh", err)
+        self.assertNotIn("Terminal", err)
         self.assertTrue(self.job_file.exists())
 
     def test_uninstall_of_a_job_that_was_never_loaded_removes_the_file(self):
