@@ -1,0 +1,138 @@
+"""Separate flaky checks from real failures by re-running failed jobs once."""
+import logging
+import re
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from .config import OWNER, POLL_INTERVAL_SECONDS
+from .gh import GhError, gh, gh_json
+
+log = logging.getLogger("hub_sweep.rerun")
+
+PASSED_CONCLUSIONS = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL", "STALE"})
+FAILURE_CONCLUSIONS = frozenset({"TIMED_OUT", "STARTUP_FAILURE"})
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    bucket: str  # pass, fail, pending, skipping or cancel (gh's wording)
+    link: str
+    workflow: str
+
+
+def fetch_checks(repo: str, number: int) -> list[Check]:
+    """List the checks of a pull request. An empty list when it has none."""
+    try:
+        rows = gh_json(
+            ["pr", "checks", str(number), "-R", f"{OWNER}/{repo}", "--json", "name,bucket,link,workflow"]
+        )
+    except GhError as exc:
+        log.warning("checks unavailable for %s#%s: %s", repo, number, exc)
+        return []
+    return [
+        Check(
+            name=row.get("name") or "",
+            bucket=row.get("bucket") or "",
+            link=row.get("link") or "",
+            workflow=row.get("workflow") or "",
+        )
+        for row in rows
+    ]
+
+
+def failed_check_names(checks: list[Check]) -> list[str]:
+    """Names of the failed checks, for the report and the agent's prompt."""
+    return sorted({check.name for check in checks if check.bucket == "fail"})
+
+
+def failed_run_ids(repo: str, checks: list[Check]) -> list[str]:
+    """Workflow run ids behind failed checks. Check runs and external
+    services have no workflow run to re-run, so they are skipped."""
+    link = re.compile(rf"^https://github\.com/{OWNER}/{re.escape(repo)}/actions/runs/(\d+)(/|$)")
+    ids: list[str] = []
+    for check in checks:
+        match = link.match(check.link) if check.bucket == "fail" else None
+        if match and match.group(1) not in ids:
+            ids.append(match.group(1))
+    return ids
+
+
+def rerun_failed(repo: str, number: int, head_sha: str, *, state_dir: Path) -> list[str]:
+    """Re-run the failed jobs of a pull request once per head commit.
+
+    Returns the run ids that were re-run now; an empty list means there was
+    nothing to re-run or it was already done for this head commit.
+    """
+    marker = state_dir / "rerun" / f"{repo}-{number}-{head_sha}"
+    if marker.exists():
+        return []
+    run_ids = failed_run_ids(repo, fetch_checks(repo, number))
+    rerun: list[str] = []
+    for run_id in run_ids:
+        try:
+            gh(["run", "rerun", run_id, "--failed", "-R", f"{OWNER}/{repo}"])
+        except GhError as exc:
+            log.warning("cannot rerun run %s of %s#%s: %s", run_id, repo, number, exc)
+            continue
+        rerun.append(run_id)
+    if rerun:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    return rerun
+
+
+def summarize_rollup(checks: list[dict]) -> str:
+    """Fold `statusCheckRollup` entries into one state.
+
+    PENDING while anything is still running, otherwise the first state that
+    is not a pass, or SUCCESS. An empty list gives "".
+    """
+    states: list[str] = []
+    for check in checks:
+        if check.get("__typename") == "StatusContext":
+            state = check.get("state") or "PENDING"
+        elif check.get("status") != "COMPLETED":
+            state = "PENDING"
+        else:
+            conclusion = check.get("conclusion") or ""
+            state = "FAILURE" if conclusion in FAILURE_CONCLUSIONS else conclusion
+        states.append(state)
+    if not states:
+        return ""
+    if any(state in ("PENDING", "EXPECTED") for state in states):
+        return "PENDING"
+    return next((state for state in states if state not in PASSED_CONCLUSIONS), "SUCCESS")
+
+
+def rollup_state(repo: str, number: int) -> str:
+    """One state for all checks of a pull request: see summarize_rollup."""
+    data = gh_json(["pr", "view", str(number), "-R", f"{OWNER}/{repo}", "--json", "statusCheckRollup"])
+    return summarize_rollup(data.get("statusCheckRollup") or [])
+
+
+def wait_for_checks(
+    repo: str,
+    number: int,
+    *,
+    timeout: int,
+    interval: int = POLL_INTERVAL_SECONDS,
+    stale: Sequence[str] = (),
+    sleep: Callable[[float], object] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> str:
+    """Wait until no check is pending or the timeout passes. Returns the last state.
+
+    `stale` names states to wait past as well: right after a re-run GitHub
+    still reports the old result for a moment.
+    """
+    pause = sleep or time.sleep
+    now = clock or time.monotonic
+    deadline = now() + timeout
+    state = rollup_state(repo, number)
+    while (state == "PENDING" or state in stale) and now() < deadline:
+        pause(interval)
+        state = rollup_state(repo, number)
+    return state
