@@ -281,7 +281,10 @@ def _sweep(
     # Written before anything goes out: one sweep a day, even one that fails halfway.
     write_stamp(stamp, date)
     log.info("sweep for %s: %d target(s)", date, len(sweep.targets))
-    _clean_work(area)
+    try:
+        _clean_work(area)
+    except Exception:  # a leftover worktree is removed again when its target is prepared
+        log.exception("cannot remove leftover worktrees; the sweep goes on")
     rows: list[Row] = []
     sessions: dict[str, str] = {}
     first_tick = tick()
@@ -305,7 +308,10 @@ def _sweep(
         if target.kind == "issue" and outcome.row.outcome == FAILED:
             # A pull request has its fix limit counted on GitHub; an issue is
             # counted here, so it cannot take a slot every day for good.
-            record_failure(area.state, target.repo, target.number)
+            try:
+                record_failure(area.state, target.repo, target.number)
+            except OSError:  # bookkeeping: it must not cost the day's report
+                log.exception("cannot record the failure of %s#%s", target.repo, target.number)
     finished = started + dt.timedelta(seconds=max(0.0, tick() - first_tick))
     report = render_report(
         sweep=sweep, rows=rows, started_at=started, finished_at=finished,

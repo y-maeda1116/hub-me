@@ -507,6 +507,22 @@ class TestCmdRun(CmdRunCase):
         self.run_cmd(force=True)
         self.assertEqual(read_failures(self.area.state), {})
 
+    def test_bookkeeping_that_fails_does_not_cost_the_report(self):
+        # Counting a failure is bookkeeping. The report is what the owner reads.
+        self.mocks["process_target"].return_value = Outcome(Row("issue", "alpha", 40, "失敗", detail="x"))
+        with patch("hub_sweep.sweep.record_failure", side_effect=OSError("disk full")):
+            code, _ = self.run_cmd()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.mocks["post_report"].call_count, 1)
+        self.assertIn("[alpha#40](", self.posted)
+
+    def test_a_leftover_worktree_that_cannot_be_removed_does_not_cost_the_report(self):
+        self.mocks["_clean_work"].side_effect = OSError("disk full")
+        code, _ = self.run_cmd()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mocks["process_target"].call_count, 1)
+        self.assertEqual(self.mocks["post_report"].call_count, 1)
+
     def test_a_sweep_that_is_already_running_is_not_started_twice(self):
         self.stamp.parent.mkdir(parents=True)
         with open(self.area.state / "lock", "w") as held:
