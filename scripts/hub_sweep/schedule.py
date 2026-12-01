@@ -5,6 +5,7 @@ login, or when the Mac wakes after sleeping through 9:00). The job clones
 hub-me afresh and starts `run.py run`, which decides by itself whether
 today's sweep is still due.
 """
+import json
 import logging
 import os
 import plistlib
@@ -15,7 +16,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .collect import local_date
-from .config import AGENT_COMMAND, HUB_REPO, LAUNCHD_LABEL, OWNER, SCHEDULE_HOUR, SCHEDULE_MINUTE, paths
+from .config import AGENT_COMMAND, HUB_REPO, LAUNCHD_LABEL, OWNER, REPORT_ISSUE_TITLE, SCHEDULE_HOUR, SCHEDULE_MINUTE, paths
+from .report import REPORT_MARKER
 from .sweep import STAMP_NAME, write_stamp
 
 log = logging.getLogger("hub_sweep.schedule")
@@ -47,6 +49,12 @@ def _quote(text: str) -> str:
     return "'" + str(text).replace("'", "'\"'\"'") + "'"
 
 
+def _shell_body(template: str) -> str:
+    """A shell word for `template`, with each {date} filled in by the shell."""
+    today = "\"$(date '+%Y-%m-%d')\""
+    return today.join(_quote(part) for part in template.split("{date}"))
+
+
 def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: int = CLONE_ATTEMPTS,
                      pause: int = CLONE_PAUSE_SECONDS) -> str:
     """The shell script launchd runs: clone hub-me afresh, start run.py.
@@ -54,9 +62,34 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
     Every day gets a new clone. The sweep's agent runs as this user and could
     have left a hook or a setting in yesterday's checkout; thrown away whole,
     nothing of it runs with the user's credentials the next morning.
+
+    A day whose clone never succeeds is reported like any other failed day,
+    through gh from here: there is no checkout with the sweep's code to do it.
     """
+    hub = f"{OWNER}/{HUB_REPO}"
+    report = "\n".join([
+        REPORT_MARKER.format(date="{date}"),
+        "## {date} の巡回",
+        "",
+        "巡回が失敗しました。",
+        "",
+        f"hub-me を clone できなかったため ({attempts} 回試行)、巡回を開始できませんでした。",
+        "GitHub の障害、ディスクの空き領域、書き込み権限を確認してください。",
+        "",
+        f"記録: `{state / 'logs' / LAUNCHD_LOG}`",
+    ])
     return "\n".join([
         "set -eu",
+        "report_failed_clone() {",
+        "  # The open issue that holds the reports, found by its title; with none, nothing is posted.",
+        "  number=$(gh issue list"
+        f" -R {_quote(hub)} --state open --search {_quote(REPORT_ISSUE_TITLE + ' in:title')}"
+        " --json number,title"
+        f" --jq {_quote('.[] | select(.title == ' + json.dumps(REPORT_ISSUE_TITLE, ensure_ascii=False) + ') | .number')}"
+        " 2>/dev/null | head -n 1 || true)",
+        '  if [ -z "$number" ]; then return 0; fi',
+        f"  gh issue comment \"$number\" -R {_quote(hub)} --body {_shell_body(report)} >/dev/null 2>&1 || true",
+        "}",
         f"mkdir -p {_quote(state / 'logs')}",
         f"repo={_quote(state / 'repo')}",
         'fresh="$repo.new"',
@@ -69,6 +102,7 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
         f"{attempts} ]; then",
         "    echo \"$(date '+%Y-%m-%d %H:%M:%S') cannot clone "
         f"{url} (attempt $attempt of {attempts}); hub-sweep did not run today\" >&2",
+        "    report_failed_clone",
         "    exit 1",
         "  fi",
         "  echo \"$(date '+%Y-%m-%d %H:%M:%S') clone attempt $attempt of "
@@ -199,9 +233,29 @@ def cmd_install(*, print_only: bool = False) -> int:
 
 
 def cmd_uninstall() -> int:
-    """Unload the job and delete the job file. The sweep's working area stays."""
+    """Unload the job and delete the job file. The sweep's working area stays.
+
+    The file is deleted only once launchctl has confirmed that the job is gone.
+    While it may still be loaded the file stays, for the operator to see and
+    to try again from.
+    """
     target = job_file()
-    _launchctl("bootout", f"{_domain()}/{LAUNCHD_LABEL}")
+    job = f"{_domain()}/{LAUNCHD_LABEL}"
+    unloaded, said = _launchctl("bootout", job)
+    if not unloaded:
+        loaded, more = _launchctl("print", job)
+        unseen = NO_GUI_DOMAIN in more  # this session cannot tell whether it is loaded
+        if loaded or unseen:
+            sys.stderr.write(
+                f"エラー: launchd から解除できませんでした: {more if unseen else said}\n"
+                f"ジョブ定義は残しています: {target}\n"
+            )
+            if unseen:
+                sys.stderr.write(
+                    "このセッションからは launchd の gui 領域を操作できません。"
+                    "Terminal などログイン中の画面セッションで実行してください。\n"
+                )
+            return 1
     if target.exists():
         target.unlink()
         sys.stdout.write(f"{LAUNCHD_LABEL} の登録を解除し、{target} を削除しました。\n")

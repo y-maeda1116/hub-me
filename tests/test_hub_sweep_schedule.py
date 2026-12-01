@@ -2,6 +2,7 @@
 import datetime as dt
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -108,10 +109,30 @@ class TestBootstrapRun(unittest.TestCase):
         env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env)
 
-    def run_script(self, url=None, **options):
+    def run_script(self, url=None, env=None, **options):
         values = dict(url=self.hub.as_uri() if url is None else url, pause=0)
         script = bootstrap_script(state=self.state, python="/bin/echo", **{**values, **options})
-        return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=120)
+        return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=120,
+                              env={**os.environ, **env} if env else None)
+
+    def fake_gh(self, issue_number=None):
+        """A gh first on the PATH: it records its calls and knows one open issue, or none."""
+        calls = self.tmp / "gh-calls"
+        script = self.tmp / "bin" / "gh"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(
+            "#!/bin/sh\n"
+            + f'printf "%s\\n" "$*" >> {shlex.quote(str(calls))}\n'
+            # gh prints what the --jq filter selects: the number of that one issue
+            + (f'case "$1 $2" in "issue list") echo {issue_number} ;; esac\n' if issue_number else "")
+            + "exit 0\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return {"PATH": f"{script.parent}{os.pathsep}{os.environ['PATH']}"}, calls
+
+    def nowhere(self):
+        return self.tmp / "nowhere" / "hub-me.git"
 
     def test_clones_a_fresh_checkout_and_starts_run_py(self):
         done = self.run_script()
@@ -139,12 +160,40 @@ class TestBootstrapRun(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_clone_is_retried_and_the_day_is_reported_lost(self):
-        done = self.run_script(url=self.tmp / "nowhere" / "hub-me.git", attempts=3)
+        # never the real gh from a test
+        env, _ = self.fake_gh()
+        done = self.run_script(url=self.nowhere(), attempts=3, env=env)
         self.assertEqual(done.returncode, 1)
         self.assertIn("attempt 3 of 3", done.stderr)
         self.assertIn("did not run", done.stderr)
         self.assertFalse((self.state / "repo").exists())
         self.assertFalse((self.state / "repo.new").exists())
+
+    def test_a_day_without_a_clone_is_reported_on_the_report_issue(self):
+        # The sweep promises a report for a failed day too. With no checkout
+        # there is no code to write it, so the launchd script does, through gh.
+        env, calls_file = self.fake_gh(issue_number=9)
+        done = self.run_script(url=self.nowhere(), attempts=2, env=env)
+        self.assertEqual(done.returncode, 1)
+        calls = calls_file.read_text(encoding="utf-8")
+        self.assertEqual(calls.count("issue comment"), 1)
+        comment = calls.split("issue comment", 1)[1]  # multi-line: one recorded call
+        today = dt.datetime.now().astimezone().date().isoformat()
+        self.assertTrue(comment.startswith(f" 9 -R y-maeda1116/hub-me --body <!-- hub-sweep:run {today} -->"), comment)
+        self.assertIn("巡回が失敗しました", comment)
+        self.assertIn("clone", comment)
+        self.assertIn(str(self.state / "logs" / "launchd.log"), comment)
+
+    def test_nothing_is_posted_while_there_is_no_report_issue(self):
+        env, calls_file = self.fake_gh()
+        done = self.run_script(url=self.nowhere(), attempts=2, env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("issue comment", calls_file.read_text(encoding="utf-8"))
+
+    def test_a_day_that_ran_posts_nothing_itself(self):
+        env, calls_file = self.fake_gh(issue_number=9)
+        self.run_script(env=env)
+        self.assertFalse(calls_file.exists())
 
     def test_no_run_py_on_main_yet_is_nothing_to_do(self):
         (self.hub / "scripts" / "hub_sweep" / "run.py").unlink()
@@ -267,7 +316,7 @@ class TestInstall(CommandCase):
         self.assertEqual((code, err), (0, ""))
         job = plistlib.loads(self.job_file.read_bytes())
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
-        self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nmkdir -p "))
+        self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nreport_failed_clone() {"))
         calls = [call[1:3] for call in self.launched]
         self.assertEqual(calls[0], ["bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
         self.assertEqual(calls[1], ["bootstrap", f"gui/{os.getuid()}"])
@@ -352,6 +401,52 @@ class TestUninstall(CommandCase):
     def test_uninstalling_twice_is_fine(self):
         code, out, err = self.run(cmd_uninstall)
         self.assertEqual((code, err), (0, ""))
+
+    def test_uninstall_keeps_the_job_file_while_the_job_may_still_be_loaded(self):
+        # bootout failed and the job is still there: the file must stay, so the
+        # operator can see what is registered and try again.
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist", encoding="utf-8")
+
+        def failing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1] == "bootout":
+                done.returncode, done.stderr = 5, "Boot-out failed: 5: Input/output error\n"
+            return done
+
+        self.launched.clear()
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=failing):
+            self.launched.append(["launchctl", "bootstrap", f"gui/{os.getuid()}"])  # as far as launchctl knows, it is loaded
+            code, out, err = self.run(cmd_uninstall)
+        self.assertEqual(code, 1)
+        self.assertIn("5: Input/output error", err)
+        self.assertTrue(self.job_file.exists())
+
+    def test_uninstall_from_a_session_that_cannot_see_the_domain_keeps_the_job_file(self):
+        # launchctl could not say whether the job is loaded (a background session).
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist", encoding="utf-8")
+
+        def refusing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1] in ("bootout", "print"):
+                done.returncode = 125
+                done.stderr = f"{argv[1].capitalize()} failed: 125: Domain does not support specified action\n"
+            return done
+
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=refusing):
+            code, out, err = self.run(cmd_uninstall)
+        self.assertEqual(code, 1)
+        self.assertIn("125: Domain does not support specified action", err)
+        self.assertIn("Terminal", err)
+        self.assertTrue(self.job_file.exists())
+
+    def test_uninstall_of_a_job_that_was_never_loaded_removes_the_file(self):
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist", encoding="utf-8")
+        code, out, err = self.run(cmd_uninstall)
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(self.job_file.exists())
 
 
 class TestShellEntry(unittest.TestCase):
