@@ -62,6 +62,10 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
 - 登録先は launchd の `user` 領域 (`user/<uid>`) です。ssh でログインした shell から登録できます。
   画面セッションの `gui` 領域ではありません。そちらは ssh から操作できず (`125: Domain does not
   support specified action`)、画面のない Mac では誰もログインしないため存在しません
+- ジョブ定義には `LimitLoadToSessionType` に `Background` を書きます。これがないと
+  `~/Library/LaunchAgents` のファイルは画面セッション用とみなされ、`user` 領域への登録が
+  `5: Input/output error` で失敗します (理由は launchd の記録にだけ出ます。`install.sh` が
+  見方を表示します)
 - 画面に誰もログインしていない Mac では、再起動してもジョブは読み込まれません。再起動後
   (FileVault が有効ならロック解除後) に ssh でログインし、`install.sh` をもう一度実行してください
   (`launchctl print user/$(id -u)/com.y-maeda1116.hub-sweep` で登録を確認できます)
