@@ -106,7 +106,7 @@ class TestPrContext(ContextCase):
         self.assertIn("CodeQL", checks)
         self.assertIn("FAILED something", (ctx / "logs" / "01-build.txt").read_text(encoding="utf-8"))
         # A check run has no Actions job to read logs from.
-        self.assertIn("ログは取得できません", (ctx / "logs" / "02-CodeQL.txt").read_text(encoding="utf-8"))
+        self.assertIn("ログは取得できません", (ctx / "logs" / "02-codeql.txt").read_text(encoding="utf-8"))
         gh_mock.assert_called_once_with(
             ["run", "view", "111", "--job", "222", "-R", "y-maeda1116/alpha", "--log-failed"]
         )

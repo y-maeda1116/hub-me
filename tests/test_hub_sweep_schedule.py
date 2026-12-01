@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.config import LAUNCHD_LABEL
+from hub_sweep.git import LOCATION_VARS
 from hub_sweep.schedule import (
     BASE_DIRS,
     bootstrap_script,
@@ -106,7 +107,10 @@ class TestBootstrapRun(unittest.TestCase):
         self.marker = self.tmp / "hook-ran"
 
     def git(self, cwd, *args):
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+        # No GIT_DIR and the like from the caller's environment: the launchd
+        # script would then clone and commit in the caller's repository.
+        env = {**{key: value for key, value in os.environ.items() if key not in LOCATION_VARS},
+               "GIT_CONFIG_GLOBAL": os.devnull}
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env)
 
     def run_script(self, url=None, env=None, **options):
@@ -316,7 +320,7 @@ class TestInstall(CommandCase):
         self.assertEqual((code, err), (0, ""))
         job = plistlib.loads(self.job_file.read_bytes())
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
-        self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nreport_failed_clone() {"))
+        self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nunset GIT_DIR GIT_WORK_TREE"))
         calls = [call[1:3] for call in self.launched]
         self.assertEqual(calls[0], ["bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
         self.assertEqual(calls[1], ["bootstrap", f"gui/{os.getuid()}"])

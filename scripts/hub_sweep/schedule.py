@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .collect import local_date
 from .config import AGENT_COMMAND, HUB_REPO, LAUNCHD_LABEL, OWNER, REPORT_ISSUE_TITLE, SCHEDULE_HOUR, SCHEDULE_MINUTE, paths
+from .git import LOCATION_VARS
 from .report import REPORT_MARKER
 from .sweep import STAMP_NAME, write_stamp
 
@@ -80,6 +81,9 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
     ])
     return "\n".join([
         "set -eu",
+        # Started by hand from a git hook, the script would clone into the
+        # caller's repository. launchd gives none of these; a shell might.
+        f"unset {' '.join(LOCATION_VARS)}",
         "report_failed_clone() {",
         "  # The open issue that holds the reports, found by its title; with none, nothing is posted.",
         "  number=$(gh issue list"

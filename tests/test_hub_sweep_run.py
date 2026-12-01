@@ -22,7 +22,7 @@ from hub_sweep.attempts import read_failures, record_failure
 from hub_sweep.collect import Excluded, Issue, PullRequest, Sweep, Target
 from hub_sweep.config import FAILING_ROLLUP_STATES, RUN_DEADLINE_SECONDS, SweepPaths
 from hub_sweep.gh import GhError
-from hub_sweep.git import GitError, prepare_worktree, squash_commit
+from hub_sweep.git import LOCATION_VARS, GitError, prepare_worktree, squash_commit
 from hub_sweep.publish import PublishResult, commit_message
 from hub_sweep.report import Row
 from hub_sweep.rerun import Check
@@ -73,9 +73,12 @@ IDENTITY = {
 
 
 def git_in(cwd, *args):
+    # No GIT_DIR and the like from the caller's environment: test discovery
+    # started from a git hook would make the fixture act on that repository.
+    env = {**{key: value for key, value in os.environ.items() if key not in LOCATION_VARS}, **IDENTITY}
     return subprocess.run(
         ["git", "-c", "init.defaultBranch=main", *args],
-        cwd=cwd, check=True, capture_output=True, text=True, env={**os.environ, **IDENTITY},
+        cwd=cwd, check=True, capture_output=True, text=True, env=env,
     ).stdout.strip()
 
 

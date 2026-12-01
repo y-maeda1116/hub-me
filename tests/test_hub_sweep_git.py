@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from hub_sweep.git import (
     GitError,
+    LOCATION_VARS,
     check_bare,
     clear_worktree,
     default_branch,
@@ -40,7 +41,9 @@ IDENTITY = {
 
 
 def git_in(cwd, *args):
-    env = {**os.environ, **IDENTITY}
+    # No GIT_DIR and the like from the caller's environment: test discovery
+    # started from a git hook would make the fixture act on that repository.
+    env = {**{key: value for key, value in os.environ.items() if key not in LOCATION_VARS}, **IDENTITY}
     return subprocess.run(
         ["git", "-c", "init.defaultBranch=main", *args],
         cwd=cwd, check=True, capture_output=True, text=True, env=env,
