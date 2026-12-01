@@ -130,6 +130,10 @@ def build_job(*, python: str, agent: str, search_path: str, state: Path) -> dict
     logs = state / "logs"
     return {
         "Label": LAUNCHD_LABEL,
+        # A file in ~/Library/LaunchAgents belongs to the screen session (Aqua)
+        # unless it says otherwise, and launchd then refuses it for the user's
+        # domain: "134: Service cannot load in requested session".
+        "LimitLoadToSessionType": "Background",
         "ProgramArguments": ["/bin/zsh", "-c", bootstrap_script(state=state, python=python)],
         "WorkingDirectory": str(state),
         "StartCalendarInterval": {"Hour": SCHEDULE_HOUR, "Minute": SCHEDULE_MINUTE},
@@ -225,6 +229,9 @@ def cmd_install(*, print_only: bool = False) -> int:
         sys.stderr.write(
             f"エラー: launchd に登録できませんでした: {said}\n"
             "ジョブ定義は書き込まれていますが、登録はまだです。\n"
+            "launchctl は理由をこれ以上出しません。理由は launchd の記録にあります:\n"
+            "/usr/bin/log show --last 1m --info --debug"
+            " --predicate 'process == \"launchd\" AND eventMessage CONTAINS \"bootstrap\"'\n"
         )
         if NO_USER_DOMAIN in said:
             # This shell cannot see the user's domain (a tool's sandboxed tab).

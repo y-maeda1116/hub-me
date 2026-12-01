@@ -320,6 +320,15 @@ class TestInstall(CommandCase):
         self.assertEqual((code, err), (0, ""))
         job = plistlib.loads(self.job_file.read_bytes())
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
+        # A job file in ~/Library/LaunchAgents is for the screen session unless it
+        # says otherwise; without this launchd refuses the user's domain (seen for
+        # real: error 134, "Service cannot load in requested session", which
+        # launchctl shows as "5: Input/output error").
+        self.assertEqual(job["LimitLoadToSessionType"], "Background")
+        # A job file in ~/Library/LaunchAgents is for the screen session unless it
+        # says otherwise; without this launchd refuses the user's domain (error 134,
+        # "Service cannot load in requested session", shown by launchctl only as 5).
+        self.assertEqual(job["LimitLoadToSessionType"], "Background")
         self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nunset GIT_DIR GIT_WORK_TREE"))
         calls = [call[1:3] for call in self.launched]
         self.assertEqual(calls[0], ["bootout", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
@@ -394,6 +403,8 @@ class TestInstall(CommandCase):
             code, _, err = self.run(cmd_install)
         self.assertEqual(code, 1)
         self.assertIn("5: Input/output error", err)
+        # launchctl says no more than that; the reason is in what launchd logged.
+        self.assertIn("/usr/bin/log show", err)
         self.assertNotIn("Terminal", err)
 
 
