@@ -12,6 +12,7 @@ from pathlib import Path
 from .agent import agent_env, build_command, parse_output, write_settings
 from .config import AGENT_COMMAND, AGENT_MODEL, LAUNCHD_LABEL, PACKAGE_DIR, SweepPaths, paths
 from .repos import parse_repo_table
+from .schedule import domain
 from .sweep import read_readme
 
 log = logging.getLogger("hub_sweep.doctor")
@@ -38,9 +39,12 @@ def _writable(path: Path) -> bool:
 
 
 def _launchd() -> tuple[bool, str]:
-    done = subprocess.run(
-        ["launchctl", "print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"], capture_output=True, text=True, timeout=30,
-    )
+    try:
+        done = subprocess.run(
+            ["launchctl", "print", f"{domain()}/{LAUNCHD_LABEL}"], capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"実行できません ({type(exc).__name__})"
     return (True, "登録済み") if done.returncode == 0 else (False, "未登録 (scripts/hub_sweep/launchd/install.sh)")
 
 

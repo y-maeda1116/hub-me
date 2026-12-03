@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from hub_sweep.config import LAUNCHD_LABEL
+from hub_sweep import doctor
+from hub_sweep.config import CHECK_INTERVAL_SECONDS, LAUNCHD_LABEL
 from hub_sweep.git import LOCATION_VARS
 from hub_sweep.schedule import (
     BASE_DIRS,
@@ -29,6 +30,7 @@ from hub_sweep.schedule import (
 STATE = Path("/tmp/state")
 PYTHON = "/opt/homebrew/bin/python3.13"
 AGENT = "/Users/u/bin/cc-cloud"
+DAY = "2031-05-06"  # the day the fake clock says it is
 
 
 class TestJobPath(unittest.TestCase):
@@ -113,11 +115,33 @@ class TestBootstrapRun(unittest.TestCase):
                "GIT_CONFIG_GLOBAL": os.devnull}
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env)
 
+    def fake_date(self, day=DAY, clock="0907"):
+        """A date first on the PATH that says it is `day`, `clock` (HHMM)."""
+        script = self.tmp / "date-bin" / "date"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f"  +%Y-%m-%d) echo {day} ;;\n"
+            f"  +%H%M) echo {clock} ;;\n"
+            f"  '+%Y-%m-%d %H:%M:%S') echo '{day} {clock[:2]}:{clock[2:]}:00' ;;\n"
+            '  *) exec /bin/date "$@" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return str(script.parent)
+
     def run_script(self, url=None, env=None, **options):
         values = dict(url=self.hub.as_uri() if url is None else url, pause=0)
         script = bootstrap_script(state=self.state, python="/bin/echo", **{**values, **options})
+        # The script decides by the clock whether today's sweep is due: a fake
+        # date stands first on the PATH, before anything else the test puts there.
+        clock = self.fake_date()
+        env = dict(env) if env else {}
+        env["PATH"] = os.pathsep.join([clock, env.get("PATH", os.environ["PATH"])])
         return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=120,
-                              env={**os.environ, **env} if env else None)
+                              env={**os.environ, **env})
 
     def fake_gh(self, issue_number=None):
         """A gh first on the PATH: it records its calls and knows one open issue, or none."""
@@ -134,6 +158,11 @@ class TestBootstrapRun(unittest.TestCase):
         )
         script.chmod(0o755)
         return {"PATH": f"{script.parent}{os.pathsep}{os.environ['PATH']}"}, calls
+
+    def stamp(self, text=DAY):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "state").mkdir(exist_ok=True)
+        (self.state / "state" / "last-run").write_text(f"{text}\n", encoding="utf-8")
 
     def nowhere(self):
         return self.tmp / "nowhere" / "hub-me.git"
@@ -182,8 +211,7 @@ class TestBootstrapRun(unittest.TestCase):
         calls = calls_file.read_text(encoding="utf-8")
         self.assertEqual(calls.count("issue comment"), 1)
         comment = calls.split("issue comment", 1)[1]  # multi-line: one recorded call
-        today = dt.datetime.now().astimezone().date().isoformat()
-        self.assertTrue(comment.startswith(f" 9 -R y-maeda1116/hub-me --body <!-- hub-sweep:run {today} -->"), comment)
+        self.assertTrue(comment.startswith(f" 9 -R y-maeda1116/hub-me --body <!-- hub-sweep:run {DAY} -->"), comment)
         self.assertIn("巡回が失敗しました", comment)
         self.assertIn("clone", comment)
         self.assertIn(str(self.state / "logs" / "launchd.log"), comment)
@@ -207,6 +235,104 @@ class TestBootstrapRun(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("nothing to do", done.stdout)
         self.assertNotIn("run.py run", done.stdout)  # /bin/echo never got to start it
+        # The minute after does not clone again for the same answer.
+        before = (self.state / "repo" / ".git").stat().st_mtime_ns
+        again = self.run_script()
+        self.assertEqual((again.returncode, again.stdout), (0, ""))
+        self.assertEqual((self.state / "repo" / ".git").stat().st_mtime_ns, before)
+
+
+class TestBootstrapStartsOnlyWhenDue(unittest.TestCase):
+    """The job is started every minute; the script itself says whether today's sweep is due.
+
+    Seen for real on a Mac reached only by ssh: launchd never fired a
+    StartCalendarInterval in the per-user domain (two mornings in a row), while a
+    StartInterval fired on time. So the job is started every minute and this
+    check decides, with nothing cloned before it says yes.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.state = self.tmp / "state"
+        self.calls = self.tmp / "calls"
+        self.gh = self.tmp / "gh-calls"
+
+    def run_script(self, *, day=DAY, clock="0907", **options):
+        # The clone never succeeds here; one try, with no pause before a second.
+        options = {"attempts": 1, "pause": 0, **options}
+        script = bootstrap_script(state=self.state, python="/bin/echo", url="https://example.invalid/hub.git", **options)
+        bin = Path(tempfile.mkdtemp(dir=self.tmp))
+        (bin / "date").write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f"  +%Y-%m-%d) echo {day} ;;\n"
+            f"  +%H%M) echo {clock} ;;\n"
+            '  *) exec /bin/date "$@" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        (bin / "git").write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(self.calls))}\nexit 1\n", encoding="utf-8"
+        )
+        # Never the real gh from a test: a lost day is reported through it.
+        (bin / "gh").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(self.gh))}\nexit 0\n", encoding="utf-8")
+        for name in ("date", "git", "gh"):
+            (bin / name).chmod(0o755)
+        return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PATH": f"{bin}{os.pathsep}{os.environ['PATH']}"})
+
+    def swept(self, day=DAY):
+        (self.state / "state").mkdir(parents=True)
+        (self.state / "state" / "last-run").write_text(f"{day}\n", encoding="utf-8")
+
+    def test_before_nine_nothing_is_cloned_and_nothing_is_said(self):
+        for clock in ("0000", "0859"):
+            with self.subTest(clock=clock):
+                done = self.run_script(clock=clock)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+                self.assertFalse(self.calls.exists())
+                self.assertFalse(self.state.exists())
+
+    def test_from_nine_on_an_unswept_day_is_cloned(self):
+        done = self.run_script(clock="0900")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertTrue(self.calls.exists())
+
+    def test_a_swept_day_is_not_swept_again(self):
+        self.swept()
+        done = self.run_script(clock="1200")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertFalse(self.calls.exists())
+
+    def test_yesterdays_stamp_does_not_count(self):
+        self.swept(day="2031-05-05")
+        done = self.run_script()
+        self.assertTrue(self.calls.exists())
+
+    def test_the_hour_and_minute_come_from_the_settings(self):
+        done = self.run_script(clock="0930", hour=10, minute=0)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertFalse(self.calls.exists())
+        self.assertTrue(self.run_script(clock="1000", hour=10, minute=0).returncode == 1)
+
+    def test_a_day_whose_clone_failed_is_not_tried_again(self):
+        # Every start after the failed ones would post a second "lost day" report.
+        first = self.run_script(attempts=1, pause=0)
+        self.assertEqual(first.returncode, 1, first.stderr)
+        self.assertTrue(self.calls.exists())
+        self.assertTrue(self.gh.exists())  # the lost day was looked up to be reported
+        self.calls.unlink()
+        self.gh.unlink()
+        again = self.run_script(attempts=1, pause=0)
+        self.assertEqual((again.returncode, again.stderr), (0, ""), "tried again the same day")
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.gh.exists(), "asked about the report a second time")
+        # The next day is a new day.
+        tomorrow = self.run_script(day="2031-05-07", attempts=1, pause=0)
+        self.assertEqual(tomorrow.returncode, 1, tomorrow.stderr)
+        self.assertTrue(self.calls.exists())
+        self.assertTrue(self.gh.exists())
 
 
 class TestBuildJob(unittest.TestCase):
@@ -222,10 +348,15 @@ class TestBuildJob(unittest.TestCase):
         values = dict(python=PYTHON, agent=self.agent, search_path=self.search, state=STATE)
         return build_job(**{**values, **overrides})
 
-    def test_runs_at_nine_every_day_and_once_when_loaded(self):
+    def test_is_started_every_minute_and_once_when_loaded(self):
+        # Not at a set minute: launchd never fired a StartCalendarInterval in the
+        # per-user domain this job lives in (seen for real, two mornings in a
+        # row), while a StartInterval fired on time. The script decides by the
+        # clock and the day's stamp whether today's sweep is due.
         job = self.build()
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
-        self.assertEqual(job["StartCalendarInterval"], {"Hour": 9, "Minute": 0})
+        self.assertEqual(job["StartInterval"], CHECK_INTERVAL_SECONDS)
+        self.assertNotIn("StartCalendarInterval", job)
         self.assertIs(job["RunAtLoad"], True)
         self.assertEqual(job["ProgramArguments"][:2], ["/bin/zsh", "-c"])
         self.assertEqual(job["ProgramArguments"][2], bootstrap_script(state=STATE, python=PYTHON))
@@ -280,6 +411,7 @@ class CommandCase(unittest.TestCase):
             handle.start()
             self.addCleanup(handle.stop)
         self.launched = []
+        self.loaded = set()  # the domains launchctl has the job in, by name ("user", "gui")
         handle = patch("hub_sweep.schedule.subprocess.run", side_effect=self.launchctl)
         handle.start()
         self.addCleanup(handle.stop)
@@ -294,10 +426,20 @@ class CommandCase(unittest.TestCase):
         self.run = run
 
     def launchctl(self, argv, **options):
+        """launchctl as far as it knows by what it was told: bootstrap puts the job in a domain,
+        print says whether it is there, bootout takes it out."""
         self.launched.append(argv)
         done = subprocess.CompletedProcess(argv, 0, "", "")
-        if argv[1:] == ["print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"]:
-            done.returncode = 0 if any(call[1:3] == ["bootstrap", f"gui/{os.getuid()}"] for call in self.launched) else 113
+        where = argv[2].split("/")[0] if len(argv) > 2 else ""
+        if argv[1] == "bootstrap":
+            self.loaded.add(where)
+        elif argv[1] == "print":
+            done.returncode = 0 if where in self.loaded else 113
+        elif argv[1] == "bootout":
+            if where in self.loaded:
+                self.loaded.discard(where)
+            else:
+                done.returncode = 3
         return done
 
     @property
@@ -320,12 +462,20 @@ class TestInstall(CommandCase):
         self.assertEqual((code, err), (0, ""))
         job = plistlib.loads(self.job_file.read_bytes())
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
+        # A job file in ~/Library/LaunchAgents is for the screen session unless it
+        # says otherwise; without this launchd refuses the user's domain (seen for
+        # real: error 134, "Service cannot load in requested session", which
+        # launchctl shows as "5: Input/output error").
+        self.assertEqual(job["LimitLoadToSessionType"], "Background")
         self.assertTrue(job["ProgramArguments"][-1].startswith("set -eu\nunset GIT_DIR GIT_WORK_TREE"))
         calls = [call[1:3] for call in self.launched]
-        self.assertEqual(calls[0], ["bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
-        self.assertEqual(calls[1], ["bootstrap", f"gui/{os.getuid()}"])
-        self.assertEqual(self.launched[1][3], str(self.job_file))
-        self.assertEqual(calls[-1], ["print", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
+        # A registration left in the screen session's domain by an earlier
+        # version is taken out first: one label must not run from two domains.
+        self.assertEqual(calls[0], ["bootout", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
+        self.assertEqual(calls[1], ["bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"])
+        self.assertEqual(calls[2], ["bootstrap", f"user/{os.getuid()}"])
+        self.assertEqual(self.launched[2][3], str(self.job_file))
+        self.assertEqual(calls[-1], ["print", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
         self.assertIn("09:00", out)
 
     def test_first_load_does_not_start_a_sweep_right_away(self):
@@ -360,12 +510,12 @@ class TestInstall(CommandCase):
         self.assertEqual(self.launched, [])
 
     def test_a_load_that_fails_says_why_and_from_where_to_try_again(self):
-        # Seen for real: from a background session (a Claude Code tab) launchctl
+        # Seen for real: from a session that has no access to the domain launchctl
         # answers "125: Domain does not support specified action". The installer
         # said "see the log", and nothing is logged.
         def refusing(argv, **options):
             done = self.launchctl(argv, **options)
-            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+            if argv[1:3] == ["bootstrap", f"user/{os.getuid()}"]:
                 done.returncode = 125
                 done.stderr = "Bootstrap failed: 125: Domain does not support specified action\n"
             return done
@@ -374,15 +524,19 @@ class TestInstall(CommandCase):
             code, out, err = self.run(cmd_install)
         self.assertEqual(code, 1)
         self.assertIn("125: Domain does not support specified action", err)
-        self.assertIn("Terminal", err)
-        # The job file is in place: the next login loads it.
+        # The job is registered in the per-user domain, which an ssh shell can
+        # reach: the Mac this runs on has no screen and is only reached by ssh.
+        self.assertIn(f"launchctl bootstrap user/{os.getuid()}", err)
+        self.assertIn("ssh", err)
+        self.assertNotIn("Terminal", err)
+        # The job file is in place, but nothing loads it by itself.
         self.assertTrue(self.job_file.exists())
-        self.assertIn("次の login", err)
+        self.assertNotIn("次の login", err)
 
     def test_any_other_failed_load_says_what_launchctl_said(self):
         def refusing(argv, **options):
             done = self.launchctl(argv, **options)
-            if argv[1:3] == ["bootstrap", f"gui/{os.getuid()}"]:
+            if argv[1:3] == ["bootstrap", f"user/{os.getuid()}"]:
                 done.returncode, done.stderr = 5, "Bootstrap failed: 5: Input/output error\n"
             return done
 
@@ -390,6 +544,8 @@ class TestInstall(CommandCase):
             code, _, err = self.run(cmd_install)
         self.assertEqual(code, 1)
         self.assertIn("5: Input/output error", err)
+        # launchctl says no more than that; the reason is in what launchd logged.
+        self.assertIn("/usr/bin/log show", err)
         self.assertNotIn("Terminal", err)
 
 
@@ -399,12 +555,59 @@ class TestUninstall(CommandCase):
         self.job_file.write_text("plist")
         code, out, err = self.run(cmd_uninstall)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.launched, [["launchctl", "bootout", f"gui/{os.getuid()}/{LAUNCHD_LABEL}"]])
+        self.assertEqual(self.launched[0], ["launchctl", "bootout", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
         self.assertFalse(self.job_file.exists())
 
     def test_uninstalling_twice_is_fine(self):
         code, out, err = self.run(cmd_uninstall)
         self.assertEqual((code, err), (0, ""))
+
+    def test_a_registration_left_in_the_screen_sessions_domain_is_taken_out_too(self):
+        # An earlier version registered the job in gui/<uid>. That domain is not
+        # the one this version uses, and launchctl does not remove a job from it
+        # when the job is removed from another one.
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist")
+        self.loaded.add("gui")
+        code, out, err = self.run(cmd_uninstall)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.loaded, set())
+        self.assertFalse(self.job_file.exists())
+
+    def test_uninstall_keeps_the_job_file_while_the_job_stays_in_the_screen_sessions_domain(self):
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist", encoding="utf-8")
+
+        def failing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1] == "bootout" and argv[2].startswith("gui/"):
+                self.loaded.add("gui")  # it refused: the job is where it was
+                done.returncode, done.stderr = 5, "Boot-out failed: 5: Input/output error\n"
+            return done
+
+        self.loaded.add("gui")
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=failing):
+            code, out, err = self.run(cmd_uninstall)
+        self.assertEqual(code, 1)
+        self.assertIn("gui", err)
+        self.assertTrue(self.job_file.exists())
+
+    def test_uninstall_from_a_shell_that_cannot_see_the_screen_sessions_domain(self):
+        # Over ssh there is no reaching gui/<uid> at all: that is not a job left behind.
+        self.job_file.parent.mkdir(parents=True)
+        self.job_file.write_text("plist", encoding="utf-8")
+
+        def refusing(argv, **options):
+            done = self.launchctl(argv, **options)
+            if argv[1] in ("bootout", "print") and argv[2].startswith("gui/"):
+                done.returncode = 125
+                done.stderr = f"{argv[1].capitalize()} failed: 125: Domain does not support specified action\n"
+            return done
+
+        with patch("hub_sweep.schedule.subprocess.run", side_effect=refusing):
+            code, out, err = self.run(cmd_uninstall)
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(self.job_file.exists())
 
     def test_uninstall_keeps_the_job_file_while_the_job_may_still_be_loaded(self):
         # bootout failed and the job is still there: the file must stay, so the
@@ -415,19 +618,20 @@ class TestUninstall(CommandCase):
         def failing(argv, **options):
             done = self.launchctl(argv, **options)
             if argv[1] == "bootout":
+                self.loaded.add(argv[2].split("/")[0])  # it refused: the job is where it was
                 done.returncode, done.stderr = 5, "Boot-out failed: 5: Input/output error\n"
             return done
 
         self.launched.clear()
         with patch("hub_sweep.schedule.subprocess.run", side_effect=failing):
-            self.launched.append(["launchctl", "bootstrap", f"gui/{os.getuid()}"])  # as far as launchctl knows, it is loaded
+            self.loaded.add("user")  # as far as launchctl knows, it is loaded
             code, out, err = self.run(cmd_uninstall)
         self.assertEqual(code, 1)
         self.assertIn("5: Input/output error", err)
         self.assertTrue(self.job_file.exists())
 
     def test_uninstall_from_a_session_that_cannot_see_the_domain_keeps_the_job_file(self):
-        # launchctl could not say whether the job is loaded (a background session).
+        # launchctl could not say whether the job is loaded (this session cannot see the domain).
         self.job_file.parent.mkdir(parents=True)
         self.job_file.write_text("plist", encoding="utf-8")
 
@@ -442,7 +646,8 @@ class TestUninstall(CommandCase):
             code, out, err = self.run(cmd_uninstall)
         self.assertEqual(code, 1)
         self.assertIn("125: Domain does not support specified action", err)
-        self.assertIn("Terminal", err)
+        self.assertIn("ssh", err)
+        self.assertNotIn("Terminal", err)
         self.assertTrue(self.job_file.exists())
 
     def test_uninstall_of_a_job_that_was_never_loaded_removes_the_file(self):
@@ -451,6 +656,20 @@ class TestUninstall(CommandCase):
         code, out, err = self.run(cmd_uninstall)
         self.assertEqual((code, err), (0, ""))
         self.assertFalse(self.job_file.exists())
+
+
+class TestDoctorSeesTheJob(unittest.TestCase):
+    def test_it_looks_in_the_domain_the_job_is_registered_in(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with patch("hub_sweep.doctor.subprocess.run", return_value=done) as run:
+            self.assertEqual(doctor._launchd(), (True, "登録済み"))
+        self.assertEqual(run.call_args.args[0], ["launchctl", "print", f"user/{os.getuid()}/{LAUNCHD_LABEL}"])
+
+    def test_a_launchctl_that_cannot_run_is_a_finding_and_not_a_crash(self):
+        # doctor is what is run when something is wrong; it must not be the thing that breaks.
+        for trouble in (OSError("No such file or directory: 'launchctl'"), subprocess.TimeoutExpired(["launchctl"], 30)):
+            with self.subTest(trouble=type(trouble).__name__), patch("hub_sweep.doctor.subprocess.run", side_effect=trouble):
+                self.assertEqual(doctor._launchd(), (False, f"実行できません ({type(trouble).__name__})"))
 
 
 class TestShellEntry(unittest.TestCase):
