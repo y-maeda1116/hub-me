@@ -177,8 +177,14 @@ hub-me/
 ### launchd
 
 - `~/Library/LaunchAgents/com.y-maeda1116.hub-sweep.plist`
-- `StartCalendarInterval` は 9:00（Mac のローカル時刻）。`RunAtLoad` も有効にし、
-  当日分がまだ実行されていなければ起動後に 1 回実行する（電源が切れていた日の補い）
+- `StartCalendarInterval` は使わない。このジョブを登録する `user/<uid>` 領域では launchd が
+  時刻トリガーを発火させませんでした (画面のない Mac で 2 日連続。同じ領域の `StartInterval`
+  は発火しました)。代わりに `StartInterval` (60 秒) で起動し、スクリプトが時刻と `state/last-run`
+  を見て、9:00 以降でその日の巡回がまだのときだけ clone して `run.py run` を起動する
+  (9:00 から 1 分以内)。clone に失敗して終わった日は `state/day-lost` に日付を書き、その日は
+  もう起動しない
+- `RunAtLoad` も有効にする。読み込み時の 1 回も同じ判定で、当日分がまだ実行されていなければ
+  起動後に 1 回実行する (電源が切れていた日の補い)
 - 毎回 hub-me を clone し直して、`origin/main` の版を実行する。ローカルの `~/project/hub-me` は使わない。
   clone は 5 分おきに 5 回まで試し、すべて失敗したらその日は実行しない (ログに残る)
 - 同時に 2 つ走らないようにファイルロックを取る

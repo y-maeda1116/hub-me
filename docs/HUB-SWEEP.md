@@ -75,11 +75,16 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
   `.git/` に hook や設定を置かれる可能性があり、翌朝の git コマンドがそれを実行しないようにするためです
   そのため **9:00 の巡回は、この変更が main に merge された後から始まります**
   (merge 前は「何もすることがない」と書いて終わります)
+- **ジョブは 60 秒ごとに起動され、スクリプトが時刻と `state/last-run` を見て、9:00 以降でその日の
+  巡回がまだのときだけ clone して巡回します** (9:00 から 1 分以内に始まります)。毎分の起動は
+  何もせずに終わります。決まった時刻に起こす `StartCalendarInterval` は、このジョブを登録する
+  `user` 領域では発火しませんでした (画面のない Mac で 2 日連続。同じ領域の `StartInterval`
+  は発火しました)。そのため間隔起動にしています
 - clone に失敗したとき (GitHub の障害、ディスクの空き領域など) は 5 分おきに 5 回まで試し、
   すべて失敗したらその日の巡回は走りません。`launchd.log` に「hub-sweep did not run today」と
   書かれ、レポート用 issue が既にあれば「巡回が失敗しました」を 1 コメント投稿します
-  (issue がまだないときは投稿しません)。その日の印は書かれないので、次に launchd がジョブを
-  起動したとき (login など) にまだ 9:00 を過ぎていれば走ります
+  (issue がまだないときは投稿しません)。その日は `state/day-lost` に日付が書かれて終わりに
+  なり、翌日の 9:00 から再開します。手動でやり直すときは `run.py run --force` です
 - 登録した直後に launchd はジョブを 1 回起動します。今日まだ巡回していなかった場合は
   そこで巡回が走るので、**初回の登録時だけ今日を実行済みにして、最初の巡回は翌朝になります**。
   今すぐ試すときは手動実行を使ってください
@@ -92,6 +97,9 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
 launchctl kickstart -k user/$(id -u)/com.y-maeda1116.hub-sweep
 ```
 
+9:00 の起動と同じ判定をします。今日分がまだのときだけ巡回し、9:00 前や今日もう巡回した
+ときは何もせず終わります。時刻に関係なく今すぐ実行するには `run.py run --force` です。
+
 ## ログを見る
 
 | 場所 | 中身 |
@@ -100,6 +108,7 @@ launchctl kickstart -k user/$(id -u)/com.y-maeda1116.hub-sweep
 | `~/.local/share/hub-sweep/logs/hub-sweep.log` | 巡回スクリプトのログ。エージェントがエラーで終わしたときの詳しい出力 |
 | `~/.local/share/hub-sweep/runs/YYYY-MM-DD/<種別>-<リポジトリ>-<番号>/` | その対象の `prompt.md`、`context/` (issue や PR の本文、失敗ジョブのログ)、エージェントの `result.json` |
 | `~/.local/share/hub-sweep/state/attempts/<リポジトリ>-<番号>` | その issue で巡回が失敗した回数 |
+| `~/.local/share/hub-sweep/state/day-lost` | clone に失敗して巡回できなかった日の日付。その日はもう起動しません |
 
 レポートの末尾にエージェントのセッション ID が載ります。`cc-cloud --resume <セッション ID>` で
 その作業を引き継いで調べられます。
@@ -130,7 +139,8 @@ launchd がジョブを解除したことを確認できたときだけジョブ
 | `ISSUE_ATTEMPT_LIMIT` | 2 | 同じ issue で巡回が失敗してよい回数の上限 |
 | `EXCLUDE_LABELS` | `question` `wontfix` `invalid` `duplicate` `manual` | これらのラベルが付いた issue は対処外 |
 | `AGENT_TIMEOUT_SECONDS` | issue 45 分 / PR 30 分 | エージェントの上限 |
-| `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | 9:00 | 起動時刻。変えたら `install.sh` を実行し直す |
+| `SCHEDULE_HOUR` / `SCHEDULE_MINUTE` | 9:00 | 巡回を始める時刻。変えたら `install.sh` を実行し直す |
+| `CHECK_INTERVAL_SECONDS` | 60 | launchd がジョブを起動する間隔。変えたら `install.sh` を実行し直す |
 
 特定の issue を対処外にしたいときは、いずれかの除外ラベルを付けるか issue を close してください。
 自動 PR を merge せずに close した issue は、翌日以降も対象外になります。

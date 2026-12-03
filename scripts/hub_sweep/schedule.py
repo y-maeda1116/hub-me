@@ -1,9 +1,8 @@
 """The launchd job: what it runs, when, and how to register or remove it.
 
-launchd starts the job every day at 9:00 and once when it is loaded (at
-login, or when the Mac wakes after sleeping through 9:00). The job clones
-hub-me afresh and starts `run.py run`, which decides by itself whether
-today's sweep is still due.
+launchd starts the job every minute and once when it is loaded. The job's
+script ends at once unless it is 9:00 or later on a day not swept yet; then it
+clones hub-me afresh and starts `run.py run`.
 """
 import json
 import logging
@@ -16,7 +15,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .collect import local_date
-from .config import AGENT_COMMAND, HUB_REPO, LAUNCHD_LABEL, OWNER, REPORT_ISSUE_TITLE, SCHEDULE_HOUR, SCHEDULE_MINUTE, paths
+from .config import (
+    AGENT_COMMAND, CHECK_INTERVAL_SECONDS, HUB_REPO, LAUNCHD_LABEL, OWNER, REPORT_ISSUE_TITLE, SCHEDULE_HOUR,
+    SCHEDULE_MINUTE, paths,
+)
 from .git import LOCATION_VARS
 from .report import REPORT_MARKER
 from .sweep import STAMP_NAME, write_stamp
@@ -25,6 +27,8 @@ log = logging.getLogger("hub_sweep.schedule")
 
 HUB_URL = f"https://github.com/{OWNER}/{HUB_REPO}.git"
 LAUNCHD_LOG = "launchd.log"
+# The day is over without a sweep (the clone never succeeded): written by the launchd script.
+LOST_NAME = "day-lost"
 CLONE_ATTEMPTS = 5
 CLONE_PAUSE_SECONDS = 5 * 60
 # launchd gives a job almost no environment. These are added when they exist.
@@ -57,7 +61,8 @@ def _shell_body(template: str) -> str:
 
 
 def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: int = CLONE_ATTEMPTS,
-                     pause: int = CLONE_PAUSE_SECONDS) -> str:
+                     pause: int = CLONE_PAUSE_SECONDS, hour: int = SCHEDULE_HOUR,
+                     minute: int = SCHEDULE_MINUTE) -> str:
     """The shell script launchd runs: clone hub-me afresh, start run.py.
 
     Every day gets a new clone. The sweep's agent runs as this user and could
@@ -66,6 +71,13 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
 
     A day whose clone never succeeds is reported like any other failed day,
     through gh from here: there is no checkout with the sweep's code to do it.
+
+    launchd starts the job every minute (see CHECK_INTERVAL_SECONDS): its clock
+    trigger was not fired in the per-user domain this job lives in, while its
+    interval trigger was. So the script decides itself, before it clones
+    anything, whether today's sweep is due: from hour:minute, on a day whose
+    stamp does not say today. A day that is over without a sweep (the clone
+    never succeeded) is marked, so that the next minute does not start it again.
     """
     hub = f"{OWNER}/{HUB_REPO}"
     report = "\n".join([
@@ -84,6 +96,14 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
         # Started by hand from a git hook, the script would clone into the
         # caller's repository. launchd gives none of these; a shell might.
         f"unset {' '.join(LOCATION_VARS)}",
+        f"stamp={_quote(state / 'state' / STAMP_NAME)}",
+        f"lost={_quote(state / 'state' / LOST_NAME)}",
+        "today=$(date '+%Y-%m-%d')",
+        '# Today is over without a sweep: the starts that follow must leave it alone.',
+        'done_day() { [ "$(cat "$1" 2>/dev/null)" = "$today" ]; }',
+        '# Before hour:minute, and on a day that is done or over, nothing is cloned.',
+        'if done_day "$stamp" || done_day "$lost"; then exit 0; fi',
+        f"if [ $((10#$(date +%H%M))) -lt $((10#{hour:02d}{minute:02d})) ]; then exit 0; fi",
         "report_failed_clone() {",
         "  # The open issue that holds the reports, found by its title; with none, nothing is posted.",
         "  number=$(gh issue list"
@@ -95,6 +115,7 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
         f"  gh issue comment \"$number\" -R {_quote(hub)} --body {_shell_body(report)} >/dev/null 2>&1 || true",
         "}",
         f"mkdir -p {_quote(state / 'logs')}",
+        f"mark_lost() {{ mkdir -p {_quote(state / 'state')}; printf '%s\\n' \"$today\" > \"$lost\"; }}",
         f"repo={_quote(state / 'repo')}",
         'fresh="$repo.new"',
         "attempt=1",
@@ -104,6 +125,7 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
         f'  if git clone --quiet {_quote(url)} "$fresh"; then break; fi',
         "  if [ \"$attempt\" -ge "
         f"{attempts} ]; then",
+        "    mark_lost",
         "    echo \"$(date '+%Y-%m-%d %H:%M:%S') cannot clone "
         f"{url} (attempt $attempt of {attempts}); hub-sweep did not run today\" >&2",
         "    report_failed_clone",
@@ -117,6 +139,7 @@ def bootstrap_script(*, state: Path, python: str, url: str = HUB_URL, attempts: 
         'rm -rf "$repo"',
         'mv "$fresh" "$repo"',
         'if [ ! -f "$repo/scripts/hub_sweep/run.py" ]; then',
+        "  mark_lost",
         '  echo "$(date \'+%Y-%m-%d %H:%M:%S\') hub-me main has no scripts/hub_sweep/run.py yet; nothing to do"',
         "  exit 0",
         "fi",
@@ -136,7 +159,10 @@ def build_job(*, python: str, agent: str, search_path: str, state: Path) -> dict
         "LimitLoadToSessionType": "Background",
         "ProgramArguments": ["/bin/zsh", "-c", bootstrap_script(state=state, python=python)],
         "WorkingDirectory": str(state),
-        "StartCalendarInterval": {"Hour": SCHEDULE_HOUR, "Minute": SCHEDULE_MINUTE},
+        # Not at a set time. launchd did not fire a StartCalendarInterval in the
+        # per-user domain (two mornings in a row on a Mac reached only by ssh),
+        # and did fire a StartInterval. The script tells an undue start at once.
+        "StartInterval": CHECK_INTERVAL_SECONDS,
         "RunAtLoad": True,
         "EnvironmentVariables": {
             "PATH": job_path(search_path, agent=agent),

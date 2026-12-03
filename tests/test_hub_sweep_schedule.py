@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from hub_sweep.config import LAUNCHD_LABEL
+from hub_sweep.config import CHECK_INTERVAL_SECONDS, LAUNCHD_LABEL
 from hub_sweep.git import LOCATION_VARS
 from hub_sweep.schedule import (
     BASE_DIRS,
@@ -29,6 +29,7 @@ from hub_sweep.schedule import (
 STATE = Path("/tmp/state")
 PYTHON = "/opt/homebrew/bin/python3.13"
 AGENT = "/Users/u/bin/cc-cloud"
+DAY = "2031-05-06"  # the day the fake clock says it is
 
 
 class TestJobPath(unittest.TestCase):
@@ -113,11 +114,33 @@ class TestBootstrapRun(unittest.TestCase):
                "GIT_CONFIG_GLOBAL": os.devnull}
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env)
 
+    def fake_date(self, day=DAY, clock="0907"):
+        """A date first on the PATH that says it is `day`, `clock` (HHMM)."""
+        script = self.tmp / "date-bin" / "date"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f"  +%Y-%m-%d) echo {day} ;;\n"
+            f"  +%H%M) echo {clock} ;;\n"
+            f"  '+%Y-%m-%d %H:%M:%S') echo '{day} {clock[:2]}:{clock[2:]}:00' ;;\n"
+            '  *) exec /bin/date "$@" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return str(script.parent)
+
     def run_script(self, url=None, env=None, **options):
         values = dict(url=self.hub.as_uri() if url is None else url, pause=0)
         script = bootstrap_script(state=self.state, python="/bin/echo", **{**values, **options})
+        # The script decides by the clock whether today's sweep is due: a fake
+        # date stands first on the PATH, before anything else the test puts there.
+        clock = self.fake_date()
+        env = dict(env) if env else {}
+        env["PATH"] = os.pathsep.join([clock, env.get("PATH", os.environ["PATH"])])
         return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=120,
-                              env={**os.environ, **env} if env else None)
+                              env={**os.environ, **env})
 
     def fake_gh(self, issue_number=None):
         """A gh first on the PATH: it records its calls and knows one open issue, or none."""
@@ -134,6 +157,11 @@ class TestBootstrapRun(unittest.TestCase):
         )
         script.chmod(0o755)
         return {"PATH": f"{script.parent}{os.pathsep}{os.environ['PATH']}"}, calls
+
+    def stamp(self, text=DAY):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "state").mkdir(exist_ok=True)
+        (self.state / "state" / "last-run").write_text(f"{text}\n", encoding="utf-8")
 
     def nowhere(self):
         return self.tmp / "nowhere" / "hub-me.git"
@@ -182,8 +210,7 @@ class TestBootstrapRun(unittest.TestCase):
         calls = calls_file.read_text(encoding="utf-8")
         self.assertEqual(calls.count("issue comment"), 1)
         comment = calls.split("issue comment", 1)[1]  # multi-line: one recorded call
-        today = dt.datetime.now().astimezone().date().isoformat()
-        self.assertTrue(comment.startswith(f" 9 -R y-maeda1116/hub-me --body <!-- hub-sweep:run {today} -->"), comment)
+        self.assertTrue(comment.startswith(f" 9 -R y-maeda1116/hub-me --body <!-- hub-sweep:run {DAY} -->"), comment)
         self.assertIn("巡回が失敗しました", comment)
         self.assertIn("clone", comment)
         self.assertIn(str(self.state / "logs" / "launchd.log"), comment)
@@ -207,6 +234,97 @@ class TestBootstrapRun(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("nothing to do", done.stdout)
         self.assertNotIn("run.py run", done.stdout)  # /bin/echo never got to start it
+        # The minute after does not clone again for the same answer.
+        before = (self.state / "repo" / ".git").stat().st_mtime_ns
+        again = self.run_script()
+        self.assertEqual((again.returncode, again.stdout), (0, ""))
+        self.assertEqual((self.state / "repo" / ".git").stat().st_mtime_ns, before)
+
+
+class TestBootstrapStartsOnlyWhenDue(unittest.TestCase):
+    """The job is started every minute; the script itself says whether today's sweep is due.
+
+    Seen for real on a Mac reached only by ssh: launchd never fired a
+    StartCalendarInterval in the per-user domain (two mornings in a row), while a
+    StartInterval fired on time. So the job is started every minute and this
+    check decides, with nothing cloned before it says yes.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.state = self.tmp / "state"
+        self.calls = self.tmp / "calls"
+
+    def run_script(self, *, day=DAY, clock="0907", **options):
+        # The clone never succeeds here; one try, with no pause before a second.
+        options = {"attempts": 1, "pause": 0, **options}
+        script = bootstrap_script(state=self.state, python="/bin/echo", url="https://example.invalid/hub.git", **options)
+        bin = Path(tempfile.mkdtemp(dir=self.tmp))
+        (bin / "date").write_text(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            f"  +%Y-%m-%d) echo {day} ;;\n"
+            f"  +%H%M) echo {clock} ;;\n"
+            '  *) exec /bin/date "$@" ;;\n'
+            "esac\n",
+            encoding="utf-8",
+        )
+        (bin / "git").write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(self.calls))}\nexit 1\n", encoding="utf-8"
+        )
+        for name in ("date", "git"):
+            (bin / name).chmod(0o755)
+        return subprocess.run(["/bin/zsh", "-c", script], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PATH": f"{bin}{os.pathsep}{os.environ['PATH']}"})
+
+    def swept(self, day=DAY):
+        (self.state / "state").mkdir(parents=True)
+        (self.state / "state" / "last-run").write_text(f"{day}\n", encoding="utf-8")
+
+    def test_before_nine_nothing_is_cloned_and_nothing_is_said(self):
+        for clock in ("0000", "0859"):
+            with self.subTest(clock=clock):
+                done = self.run_script(clock=clock)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+                self.assertFalse(self.calls.exists())
+                self.assertFalse(self.state.exists())
+
+    def test_from_nine_on_an_unswept_day_is_cloned(self):
+        done = self.run_script(clock="0900")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertTrue(self.calls.exists())
+
+    def test_a_swept_day_is_not_swept_again(self):
+        self.swept()
+        done = self.run_script(clock="1200")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertFalse(self.calls.exists())
+
+    def test_yesterdays_stamp_does_not_count(self):
+        self.swept(day="2031-05-05")
+        done = self.run_script()
+        self.assertTrue(self.calls.exists())
+
+    def test_the_hour_and_minute_come_from_the_settings(self):
+        done = self.run_script(clock="0930", hour=10, minute=0)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertFalse(self.calls.exists())
+        self.assertTrue(self.run_script(clock="1000", hour=10, minute=0).returncode == 1)
+
+    def test_a_day_whose_clone_failed_is_not_tried_again(self):
+        # Every start after the failed ones would post a second "lost day" report.
+        first = self.run_script(attempts=1, pause=0)
+        self.assertEqual(first.returncode, 1, first.stderr)
+        self.assertTrue(self.calls.exists())
+        self.calls.unlink()
+        again = self.run_script(attempts=1, pause=0)
+        self.assertEqual((again.returncode, again.stderr), (0, ""), "tried again the same day")
+        self.assertFalse(self.calls.exists())
+        # The next day is a new day.
+        tomorrow = self.run_script(day="2031-05-07", attempts=1, pause=0)
+        self.assertEqual(tomorrow.returncode, 1, tomorrow.stderr)
+        self.assertTrue(self.calls.exists())
 
 
 class TestBuildJob(unittest.TestCase):
@@ -222,10 +340,15 @@ class TestBuildJob(unittest.TestCase):
         values = dict(python=PYTHON, agent=self.agent, search_path=self.search, state=STATE)
         return build_job(**{**values, **overrides})
 
-    def test_runs_at_nine_every_day_and_once_when_loaded(self):
+    def test_is_started_every_minute_and_once_when_loaded(self):
+        # Not at a set minute: launchd never fired a StartCalendarInterval in the
+        # per-user domain this job lives in (seen for real, two mornings in a
+        # row), while a StartInterval fired on time. The script decides by the
+        # clock and the day's stamp whether today's sweep is due.
         job = self.build()
         self.assertEqual(job["Label"], LAUNCHD_LABEL)
-        self.assertEqual(job["StartCalendarInterval"], {"Hour": 9, "Minute": 0})
+        self.assertEqual(job["StartInterval"], CHECK_INTERVAL_SECONDS)
+        self.assertNotIn("StartCalendarInterval", job)
         self.assertIs(job["RunAtLoad"], True)
         self.assertEqual(job["ProgramArguments"][:2], ["/bin/zsh", "-c"])
         self.assertEqual(job["ProgramArguments"][2], bootstrap_script(state=STATE, python=PYTHON))

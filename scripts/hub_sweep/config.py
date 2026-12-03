@@ -20,6 +20,9 @@ FAILING_ROLLUP_STATES = frozenset({"FAILURE", "ERROR"})
 
 SCHEDULE_HOUR = 9
 SCHEDULE_MINUTE = 0
+# How often launchd starts the job. The job's script looks at the clock and the
+# day's stamp and ends at once unless today's sweep is due.
+CHECK_INTERVAL_SECONDS = 60
 AGENT_TIMEOUT_SECONDS = {"issue": 45 * 60, "pr": 30 * 60}
 AGENT_MAX_TURNS = 150
 AGENT_COMMAND = ("cc-cloud",)
