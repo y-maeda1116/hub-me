@@ -66,8 +66,10 @@ scripts/hub_sweep/launchd/install.sh --uninstall   # 登録を解除してジョ
   `~/Library/LaunchAgents` のファイルは画面セッション用とみなされ、`user` 領域への登録が
   `5: Input/output error` で失敗します (理由は launchd の記録にだけ出ます。`install.sh` が
   見方を表示します)
-- 画面に誰もログインしていない Mac では、再起動してもジョブは読み込まれません。再起動後
-  (FileVault が有効ならロック解除後) に ssh でログインし、`install.sh` をもう一度実行してください
+- **再起動したら `install.sh` をもう一度実行してください** (画面のある Mac も同じです)。ジョブは画面
+  セッション用と指定してある (`LimitLoadToSessionType` = `Background`) ので、login で自動では
+  読み込まれません。画面に誰もログインしていない Mac ではなおさらです。再起動後 (FileVault が有効なら
+  ロック解除後) に ssh でログインし、`install.sh` を実行してください
   (`launchctl print user/$(id -u)/com.y-maeda1116.hub-sweep` で登録を確認できます)
 - ジョブは毎回 hub-me を `~/.local/share/hub-sweep/repo` に clone し直してから `run.py run` を
   起動します (`origin/main` の最新版です。`~/project/hub-me` は使いません)。
@@ -123,7 +125,8 @@ launchctl bootstrap user/$(id -u) ~/Library/LaunchAgents/com.y-maeda1116.hub-swe
 再開した瞬間にジョブが 1 回起動します (今日まだ巡回していなければ巡回します)。
 完全にやめるときは `install.sh --uninstall` です。作業領域 `~/.local/share/hub-sweep/` は残ります。
 launchd がジョブを解除したことを確認できたときだけジョブ定義を消します。確認できないとき
-(解除に失敗した、このセッションから `user` 領域が見えない) はジョブ定義を残して終了コード 1 で
+(解除に失敗した、このセッションから `user` 領域が見えない)、画面セッションの領域 (`gui`) に
+古い版の登録が残っているときは、ジョブ定義を残して終了コード 1 で
 終わるので、ssh でログインした shell からもう一度実行してください。
 
 ## 設定を変える

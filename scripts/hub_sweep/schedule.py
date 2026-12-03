@@ -200,6 +200,15 @@ def domain() -> str:
 NO_USER_DOMAIN = "Domain does not support specified action"
 
 
+def screen_domain() -> str:
+    """The screen session's domain: where an earlier version registered the job.
+
+    Only a shell in the screen session can reach it; from anywhere else
+    launchctl answers that the domain does not support the action.
+    """
+    return f"gui/{os.getuid()}"
+
+
 def _launchctl(*args: str) -> tuple[bool, str]:
     """Run a launchctl command: (it succeeded, what launchctl said otherwise)."""
     try:
@@ -247,6 +256,7 @@ def cmd_install(*, print_only: bool = False) -> int:
     if first:
         write_stamp(area.state / STAMP_NAME, local_date())
     _launchctl("bootout", f"{domain()}/{LAUNCHD_LABEL}")
+    _launchctl("bootout", f"{screen_domain()}/{LAUNCHD_LABEL}")
     loaded, said = _launchctl("bootstrap", domain(), str(target))
     if loaded:
         loaded, said = _launchctl("print", f"{domain()}/{LAUNCHD_LABEL}")
@@ -299,6 +309,20 @@ def cmd_uninstall() -> int:
                     "このセッションからは launchd の user 領域を操作できません。"
                     "Mac に ssh でログインした shell で実行してください。\n"
                 )
+            return 1
+    # A registration the earlier version left in the screen session's domain is
+    # not touched by removing the job from the user's domain. Take it out too; a
+    # domain this shell cannot reach is not a registration left behind.
+    screen_job = f"{screen_domain()}/{LAUNCHD_LABEL}"
+    there, more = _launchctl("print", screen_job)
+    if there or NO_USER_DOMAIN not in more:
+        _launchctl("bootout", screen_job)
+        still, more = _launchctl("print", screen_job)
+        if still:
+            sys.stderr.write(
+                f"エラー: 画面セッションの領域 ({screen_job}) に登録が残っています: {more}\n"
+                f"ジョブ定義は残しています: {target}\n"
+            )
             return 1
     if target.exists():
         target.unlink()
