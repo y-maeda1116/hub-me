@@ -61,6 +61,12 @@ class TestJobPath(unittest.TestCase):
             self.assertIn(needed, path.split(":"))
 
 
+# The script launchd runs is written for /bin/zsh. Where there is none (the Linux
+# runner that updates this repository's README runs these tests first), there is
+# nothing to run it with.
+needs_zsh = unittest.skipUnless(os.path.exists("/bin/zsh"), "/bin/zsh is not on this system")
+
+
 class TestBootstrapScript(unittest.TestCase):
     def test_clones_a_fresh_checkout_and_starts_run_py(self):
         script = bootstrap_script(state=STATE, python=PYTHON)
@@ -83,6 +89,7 @@ class TestBootstrapScript(unittest.TestCase):
         self.assertLess(guard, script.index("exec "))
         self.assertIn("exit 0", script[guard:])
 
+    @needs_zsh
     def test_paths_with_quotes_stay_one_argument(self):
         script = bootstrap_script(state=Path("/tmp/it's \"state\""), python="/opt/py thon")
         checked = subprocess.run(["/bin/zsh", "-n"], input=script, capture_output=True, text=True)
@@ -91,6 +98,7 @@ class TestBootstrapScript(unittest.TestCase):
         self.assertIn("exec '/opt/py thon' ", script)
 
 
+@needs_zsh
 class TestBootstrapRun(unittest.TestCase):
     """The launchd script run for real, with a local repository standing in for hub-me."""
 
@@ -242,6 +250,7 @@ class TestBootstrapRun(unittest.TestCase):
         self.assertEqual((self.state / "repo" / ".git").stat().st_mtime_ns, before)
 
 
+@needs_zsh
 class TestBootstrapStartsOnlyWhenDue(unittest.TestCase):
     """The job is started every minute; the script itself says whether today's sweep is due.
 
@@ -677,11 +686,21 @@ class TestShellEntry(unittest.TestCase):
 
     def setUp(self):
         self.script = Path(__file__).resolve().parents[1] / "scripts" / "hub_sweep" / "launchd" / "install.sh"
+        # The installer refuses to register without the agent on the PATH. A stand-in
+        # stands first on it, so that the test does not depend on this machine having one.
+        agents = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, agents, ignore_errors=True)
+        (agents / "cc-cloud").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (agents / "cc-cloud").chmod(0o755)
+        self.agents = agents
 
     def entry(self, *arguments):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        env = {**os.environ, "HOME": str(tmp / "home"), "HUB_SWEEP_HOME": str(tmp / "state")}
+        env = {
+            **os.environ, "HOME": str(tmp / "home"), "HUB_SWEEP_HOME": str(tmp / "state"),
+            "PATH": f"{self.agents}{os.pathsep}{os.environ['PATH']}",
+        }
         done = subprocess.run(["/bin/bash", str(self.script), *arguments], capture_output=True, text=True,
                               env=env, timeout=60, cwd=tmp)
         return done, tmp
