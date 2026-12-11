@@ -16,6 +16,14 @@ FIX_ATTEMPT_LIMIT = 2
 ISSUE_ATTEMPT_LIMIT = 2
 EXCLUDE_LABELS = frozenset({"question", "wontfix", "invalid", "duplicate", "manual"})
 ALLOWED_PR_AUTHORS = frozenset({"y-maeda1116", "dependabot[bot]"})
+# Issues are tasks for an agent that runs commands on this machine. The
+# repositories are public, so anyone can open an issue there: only issues the
+# owner opened are worked on.
+ALLOWED_ISSUE_AUTHORS = frozenset({OWNER})
+# Comments and reviews the agent may read. Others are left out of the context
+# so a stranger cannot hand the agent instructions. Names are compared without
+# "app/" and "[bot]" (gh and GraphQL spell bots differently).
+TRUSTED_COMMENT_AUTHORS = frozenset({OWNER, "dependabot"})
 FAILING_ROLLUP_STATES = frozenset({"FAILURE", "ERROR"})
 
 SCHEDULE_HOUR = 9
