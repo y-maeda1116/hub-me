@@ -10,7 +10,7 @@ CI が失敗している PR を直します。この Mac の launchd が起動�
 1. **収集** — README の一覧と GitHub API から対象を決めます (モデルは使いません)
    - README の一覧に載せない (= 巡回しない) リポジトリは、`scripts/fetch_repo_status.py` の
      `EXCLUDED_REPOS` に書きます。翌日の一覧の更新 (Update Profile Cards) で外れます
-   - issue: open のもののうち、除外ラベル (`question` / `wontfix` / `invalid` / `duplicate` / `manual`)
+   - issue: open のもののうち、本人 (`y-maeda1116`) が作成し、除外ラベル (`question` / `wontfix` / `invalid` / `duplicate` / `manual`)
      がなく、参照する open PR がなく、前回の自動 PR が merge されずに close されておらず、巡回が 2 回失敗していないもの。
      古い順に 3 件まで
    - 失敗 PR: 著人が `y-maeda1116` か `dependabot[bot]` で checks が失敗している open PR。
@@ -18,6 +18,8 @@ CI が失敗している PR を直します。この Mac の launchd が起動�
 2. **再実行** — 失敗 PR の失敗ジョブを 1 回 re-run して待ちます。通れば flaky として記録するだけです
 3. **エージェント** — 対象 1 件ごとに `cc-cloud -p` (モデル `glm-5.3-flash`) を別セッションで走らせます。
    作業ツリーでファイルを直し、テストを実行し、結果を JSON ファイルに書きます
+   - エージェントに渡す issue / PR のコメントとレビューは、本人と Dependabot が書いたものだけです
+     (公開リポジトリなので誰でも書き込めるため。省いた件数だけを伝えます)
 4. **公開** — 「完了し、テストを実行した」という結果だけを、スクリプトが 1 commit にまとめて
    push し、PR を作ります (タイトルは `[auto] ` 始まり、本文に `Closes #番号`)
 5. **報告** — hub-me の issue「自動巡回レポート (hub-sweep)」に 1 コメント書きます。

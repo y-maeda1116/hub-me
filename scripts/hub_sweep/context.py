@@ -8,7 +8,7 @@ import logging
 import re
 from pathlib import Path
 
-from .config import OWNER
+from .config import OWNER, TRUSTED_COMMENT_AUTHORS
 from .gh import GhError, gh, gh_json
 from .git import slugify
 from .rerun import Check
@@ -26,11 +26,32 @@ def _login(node: dict) -> str:
     return (node.get("author") or {}).get("login") or "(不明)"
 
 
+def _normalized(login: str) -> str:
+    login = login.lower()
+    login = login.removeprefix("app/")
+    return login.removesuffix("[bot]")
+
+
+def _trusted(node: dict) -> bool:
+    login = (node.get("author") or {}).get("login") or ""
+    return _normalized(login) in {_normalized(name) for name in TRUSTED_COMMENT_AUTHORS}
+
+
 def _comments(title: str, comments: list[dict]) -> list[str]:
+    """Format the comments written by trusted authors.
+
+    The repositories are public, so anyone can comment. Text from others is
+    not given to the agent (it could carry instructions); only how many were
+    left out is noted.
+    """
     if not comments:
         return []
-    lines = [f"## {title} ({len(comments)})", ""]
-    for index, comment in enumerate(comments, 1):
+    kept = [comment for comment in comments if _trusted(comment)]
+    skipped = len(comments) - len(kept)
+    lines = [f"## {title} ({len(kept)})", ""]
+    if skipped:
+        lines += [f"(信頼する作成者以外の{title} {skipped} 件は省略)", ""]
+    for index, comment in enumerate(kept, 1):
         lines += [
             f"### {index}. {_login(comment)} — {comment.get('createdAt', '')}",
             "",

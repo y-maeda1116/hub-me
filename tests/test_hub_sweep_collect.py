@@ -21,14 +21,15 @@ from hub_sweep.collect import (
 BASE = "https://github.com/y-maeda1116"
 
 
-def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=(), auto_rejected=False):
+def issue(n, *, repo="alpha", created="2026-11-01T00:00:00Z", labels=(), auto_rejected=False,
+          author="y-maeda1116"):
     return Issue(
         repo=repo,
         number=n,
         title=f"issue {n}",
         url=f"{BASE}/{repo}/issues/{n}",
         created_at=created,
-        author="y-maeda1116",
+        author=author,
         labels=tuple(labels),
         auto_rejected=auto_rejected,
     )
@@ -138,6 +139,22 @@ class TestBuildSweep(unittest.TestCase):
         sweep = build_sweep(issues, [], repos=["alpha"], date=self.date)
         self.assertEqual([t.number for t in sweep.targets], [2])
         self.assertEqual(sweep.excluded[0].reason, "除外ラベル: question")
+
+    def test_issue_by_other_author_is_not_worked_on(self):
+        # Anyone can open an issue on a public repository; the agent must not
+        # take instructions from a stranger.
+        issues = [issue(1, author="stranger"), issue(2, author="dependabot[bot]"), issue(3)]
+        sweep = build_sweep(issues, [], repos=["alpha"], date=self.date)
+        self.assertEqual([t.number for t in sweep.targets], [3])
+        self.assertEqual(
+            [e.reason for e in sweep.excluded],
+            ["作成者が対象外: stranger", "作成者が対象外: dependabot[bot]"],
+        )
+
+    def test_issue_without_author_is_not_worked_on(self):
+        sweep = build_sweep([issue(1, author="")], [], repos=["alpha"], date=self.date)
+        self.assertEqual(sweep.targets, [])
+        self.assertEqual(sweep.excluded[0].reason, "作成者が対象外: (不明)")
 
     def test_coverage_requires_exact_number(self):
         mention_other = pr(10, mentions=(401,))

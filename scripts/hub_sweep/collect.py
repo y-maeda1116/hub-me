@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .config import (
+    ALLOWED_ISSUE_AUTHORS,
     ALLOWED_PR_AUTHORS,
     BRANCH_PREFIX,
     EXCLUDE_LABELS,
@@ -323,6 +324,7 @@ def build_sweep(
     issue_failures: Mapping[tuple[str, int], int] | None = None,
     exclude_labels: frozenset[str] = EXCLUDE_LABELS,
     allowed_authors: frozenset[str] = ALLOWED_PR_AUTHORS,
+    allowed_issue_authors: frozenset[str] = ALLOWED_ISSUE_AUTHORS,
 ) -> Sweep:
     """Apply the sweep's rules and pick what this run works on.
 
@@ -336,7 +338,10 @@ def build_sweep(
     for issue in sorted(issues, key=_sort_key):
         hit = sorted(set(issue.labels) & set(exclude_labels))
         covering = covering_prs(issue, prs, allowed_authors=allowed_authors)
-        if hit:
+        if issue.author not in allowed_issue_authors:
+            excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
+                                     f"作成者が対象外: {issue.author or '(不明)'}"))
+        elif hit:
             excluded.append(Excluded("issue", issue.repo, issue.number, issue.title,
                                      f"除外ラベル: {', '.join(hit)}"))
         elif issue.auto_rejected:
