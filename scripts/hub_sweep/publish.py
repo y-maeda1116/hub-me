@@ -47,7 +47,10 @@ def _closes(issue_number: int) -> re.Pattern:
 # pair on the line is checked ("Fixes #5, fixes #6" closes both).
 # The rule is checked in Lean: y-maeda1116/lean-proofs, HubMe/ClosingRefs.lean.
 CLOSING_REF = re.compile(
-    r"(?i)\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)\b\s*:?\s*"
+    # ASCII boundaries: Python's \b counts Japanese letters as word letters, so
+    # "修正しましたfixes #6" would slip through.
+    r"(?i)(?<![A-Za-z0-9_])(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+    r"(?![A-Za-z0-9_])\s*:?\s*"
     r"(?P<ref>(?:[\w.-]+/[\w.-]+)?#\s*\d+|gh-\d+|https?://\S+)"
 )
 OWN_REF = re.compile(r"#\s*(\d+)")
@@ -66,9 +69,10 @@ def _closes_other(line: str, issue_number: int | None) -> bool:
 
 def drop_closing_lines(text: str, issue_number: int | None) -> str:
     """Drop the lines that would close anything but #issue_number when merged."""
-    return "".join(
-        line for line in text.splitlines(keepends=True) if not _closes_other(line, issue_number)
-    )
+    # Split on "\n" only. splitlines would also split on U+2028 and the like,
+    # leaving "fixes" and "#6" on different pieces, while CLOSING_REF's \s
+    # (and maybe GitHub) reads them as one line.
+    return "\n".join(line for line in text.split("\n") if not _closes_other(line, issue_number))
 
 
 def build_pr_body(body: str, issue_number: int, trailer: str) -> str:

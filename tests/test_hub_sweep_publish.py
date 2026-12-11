@@ -98,6 +98,8 @@ class TestPrText(unittest.TestCase):
             "Fixes https://github.com/y-maeda1116/other/issues/6",  # a URL
             "Closes GH-6",
             "Fixes #401",                                # a longer number
+            "修正しましたfixes #6",                       # Japanese right before the keyword
+            "fixes\u2028#6",                              # a Unicode line separator
         ):
             with self.subTest(line=line):
                 body = build_pr_body(f"変更内容。\n{line}\n", 40, "Hub-Sweep-Issue: alpha#40")
