@@ -86,6 +86,32 @@ class TestPrText(unittest.TestCase):
         self.assertNotIn("#5", body)
         self.assertNotIn("#6", body)
 
+    def test_body_cannot_close_another_issue_in_any_form(self):
+        # Each of these was left in by the old rule, which looked only at a
+        # keyword at the start of the line and at the first "#" after it.
+        # Checked in Lean: y-maeda1116/lean-proofs, HubMe/ClosingRefs.lean.
+        for line in (
+            "Fixes #40, fixes #6",                       # a second keyword on the line
+            "This also fixes #6",                        # a keyword in the middle
+            "- resolves: #6",                            # a list item, with a colon
+            "Fixes y-maeda1116/other#40",                # another repository, same number
+            "Fixes https://github.com/y-maeda1116/other/issues/6",  # a URL
+            "Closes GH-6",
+            "Fixes #401",                                # a longer number
+            "修正しましたfixes #6",                       # Japanese right before the keyword
+            "fixes\u2028#6",                              # a Unicode line separator
+        ):
+            with self.subTest(line=line):
+                body = build_pr_body(f"変更内容。\n{line}\n", 40, "Hub-Sweep-Issue: alpha#40")
+                self.assertNotIn(line, body)
+                self.assertTrue(body.startswith("Closes #40\n\n変更内容。"))
+
+    def test_body_keeps_lines_that_close_nothing_else(self):
+        text = "Fixes #40\n\nclose the menu on blur\nthe width of #5 is fixed\nprefixes #6\n"
+        body = build_pr_body(text, 40, "Hub-Sweep-Issue: alpha#40")
+        self.assertTrue(body.startswith(text.rstrip("\n")))
+        self.assertEqual(body.count("#40"), 2)  # the closing line and the trailer
+
 
 class TestCommitText(unittest.TestCase):
     def test_trailers_and_closing_lines_do_not_reach_the_commit(self):
@@ -93,7 +119,7 @@ class TestCommitText(unittest.TestCase):
         # closing line acts on another issue when the change is merged.
         result = done_result(commit_body=(
             "変更の説明\n\nCo-authored-by: Victim <1234+victim@users.noreply.github.com>\n"
-            "Closes #5\n\nほかの説明\n\nSigned-off-by: Someone <s@example.com>"
+            "Closes #5\nThis also fixes owner/other#6\n\nほかの説明\n\nSigned-off-by: Someone <s@example.com>"
         ))
         self.assertEqual(commit_message(result), "fix: guard require\n\n変更の説明\n\nほかの説明")
 
