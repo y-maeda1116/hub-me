@@ -587,7 +587,7 @@ class TestRerunPhase(CmdRunCase):
         self.mocks["rerun_failed"].assert_called_once_with("beta", 32, "b" * 40, state_dir=self.area.state)
         # GitHub reports the old failure for a moment after the re-run.
         self.mocks["wait_for_checks"].assert_called_once_with(
-            "beta", 32, timeout=1200, stale=FAILING_ROLLUP_STATES
+            "beta", 32, timeout=1200, stale=FAILING_ROLLUP_STATES | {"CANCELLED"}
         )
 
     def test_rerun_that_still_fails_goes_to_the_agent(self):
