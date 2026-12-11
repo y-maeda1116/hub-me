@@ -171,8 +171,11 @@ launchd がジョブを解除したことを確認できたときだけジョブ
   `.env` や鍵ファイルなどが変更に含まれるときは中止します
 - エージェントの書いた PR タイトル・PR 本文・レポートは、トークンらしき文字列をマスクし、
   `@mention` を無効化してから出します。commit メッセージや PR タイトルにトークンらしき文字列が
-  あれば公開しません。`Co-authored-by` などの trailer と、issue を close する旨の行 (`Closes #番号`)
-  は落とします。PR が対象の issue 以外を close しないようにするためです
+  あれば公開しません。`Co-authored-by` などの trailer と、issue を close する旨の行は落とします。
+  PR が対象の issue 以外を close しないようにするためです。行の途中や 2 つ目のキーワード、
+  別リポジトリの参照 (`owner/repo#番号`)、`GH-番号`、issue の URL も対象です
+  (PR 本文では対象の issue だけを閉じる行は残し、commit メッセージではすべて落とします)。
+  この規則は Lean で検証しています (private リポジトリ lean-proofs の HubMe/ClosingRefs.lean)
 - 失敗 PR の修正は、その PR の head ブランチにだけ push します。ブランチ名が PR の base や
   リポジトリの default ブランチと同じときは push しません
 - 巡回自身の git コマンドは hook を実行しません。push や commit の前に、bare クローンに
