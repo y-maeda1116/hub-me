@@ -2,6 +2,8 @@
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch, MagicMock
@@ -9,6 +11,7 @@ from unittest.mock import patch, MagicMock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from fetch_repo_status import (
+    EXCLUDED_REPOS,
     fetch_latest_release,
     fetch_build_status,
     fetch_repo_status,
@@ -64,6 +67,53 @@ class TestFetchBuildStatus(unittest.TestCase):
         mock_run.return_value = MagicMock(returncode=1, stdout="")
         result = fetch_build_status("some-repo", owner="test-user")
         self.assertEqual(result, "N/A")
+
+
+class TestBuildStatusFilter(unittest.TestCase):
+    """The jq filter passed to gh must pick the latest meaningful run."""
+
+    def _jq_filter(self):
+        with patch("gh_api.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="success\n")
+            fetch_build_status("some-repo", owner="test-user")
+        args = mock_run.call_args[0][0]
+        self.assertIn("repos/test-user/some-repo/actions/runs?status=completed&per_page=30", args)
+        return args[args.index("--jq") + 1]
+
+    def _run_filter(self, runs):
+        result = subprocess.run(
+            ["jq", "-r", self._jq_filter()],
+            input=json.dumps({"workflow_runs": runs}),
+            capture_output=True, text=True, check=True,
+        )
+        return result.stdout.strip()
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_skips_pr_runs_and_skipped_or_cancelled_runs(self):
+        runs = [
+            {"event": "pull_request", "conclusion": "failure"},
+            {"event": "push", "conclusion": "skipped"},
+            {"event": "dynamic", "conclusion": "cancelled"},
+            {"event": "schedule", "conclusion": "success"},
+            {"event": "push", "conclusion": "failure"},
+        ]
+        self.assertEqual(self._run_filter(runs), "success")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_reports_failure_of_latest_main_run(self):
+        runs = [
+            {"event": "pull_request", "conclusion": "success"},
+            {"event": "schedule", "conclusion": "failure"},
+        ]
+        self.assertEqual(self._run_filter(runs), "failure")
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_prints_nothing_when_only_ignored_runs_exist(self):
+        runs = [
+            {"event": "pull_request", "conclusion": "success"},
+            {"event": "push", "conclusion": "skipped"},
+        ]
+        self.assertEqual(self._run_filter(runs), "")
 
 
 class TestFetchOpenCounts(unittest.TestCase):
@@ -202,6 +252,24 @@ class TestFetchRepoStatus(unittest.TestCase):
         self.assertNotIn("test-user", names)
         self.assertNotIn("hub-me", names)
         self.assertIn("real-repo", names)
+
+    @patch("fetch_repo_status.fetch_open_counts")
+    @patch("fetch_repo_status.fetch_build_status", return_value="success")
+    @patch("fetch_repo_status.fetch_latest_release", return_value="v1.0")
+    @patch("fetch_repo_status.get_all_repos")
+    def test_excludes_listed_repos(self, mock_get_repos, mock_release, mock_build, mock_counts):
+        mock_get_repos.return_value = [
+            {"name": "til"},
+            {"name": "apple-refurb-discord-notify"},
+            {"name": "real-repo"},
+        ]
+        mock_counts.side_effect = [{"real-repo": 0}, {"real-repo": 0}]
+        result = fetch_repo_status(owner="test-user")
+        self.assertEqual([r["name"] for r in result], ["real-repo"])
+        self.assertIn("til", EXCLUDED_REPOS)
+        self.assertIn("apple-refurb-discord-notify", EXCLUDED_REPOS)
+        # 除外したリポジトリには API を呼ばない
+        self.assertEqual([c.args[0] for c in mock_build.call_args_list], ["real-repo"])
 
     @patch("fetch_repo_status.fetch_open_counts", return_value=None)
     @patch("fetch_repo_status.fetch_build_status", return_value="success")

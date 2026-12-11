@@ -63,6 +63,19 @@ class TestFormatRepoStatusTable(unittest.TestCase):
         self.assertIn("repo-b", table)
         self.assertIn("N/A", table)
 
+    def test_other_statuses_render_valid_grey_badges(self):
+        cases = {
+            "N/A": "https://img.shields.io/badge/build-N%2FA-lightgrey",
+            "timed_out": "https://img.shields.io/badge/build-timed__out-lightgrey",
+            "action_required": "https://img.shields.io/badge/build-action__required-lightgrey",
+            "startup-failure": "https://img.shields.io/badge/build-startup--failure-lightgrey",
+        }
+        for status, url in cases.items():
+            data = [{"name": "repo", "latest_release": "N/A", "build_status": status, "open_issues": 0, "open_prs": 0}]
+            table = format_repo_status_table(json.dumps(data), "y-maeda1116")
+            self.assertIn(f"![{status}]({url})", table)
+            self.assertNotIn("badge/build/", table)
+
     def test_includes_issues_and_prs_columns(self):
         data = [{"name": "repo", "latest_release": "v1", "build_status": "success", "open_issues": 5, "open_prs": 2}]
         table = format_repo_status_table(json.dumps(data), "y-maeda1116")
