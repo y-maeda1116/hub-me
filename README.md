@@ -46,9 +46,9 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
+- `hub-me` — fix(hub-sweep): 他人が立てた issue と他人のコメントをエージェントに渡さない (#22) (_2026-12-11_)
 - `hub-me` — fix: 一覧から til と apple-refurb-discord-notify を外し、ビルド状態の判定を直す (#21) (_2026-12-11_)
 - `security-base` — chore(gh-infra): gh-infra を v0.23.0 に上げる (#113) (_2026-12-11_)
-- `security-base` — chore(gh-infra): アーカイブ済みの my-github-config を管理対象から外す (#111) (_2026-12-11_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
