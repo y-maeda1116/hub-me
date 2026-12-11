@@ -8,6 +8,8 @@ CI が失敗している PR を直します。この Mac の launchd が起動�
 ## 1 回の巡回で起きること
 
 1. **収集** — README の一覧と GitHub API から対象を決めます (モデルは使いません)
+   - README の一覧に載せない (= 巡回しない) リポジトリは、`scripts/fetch_repo_status.py` の
+     `EXCLUDED_REPOS` に書きます。翌日の一覧の更新 (Update Profile Cards) で外れます
    - issue: open のもののうち、除外ラベル (`question` / `wontfix` / `invalid` / `duplicate` / `manual`)
      がなく、参照する open PR がなく、前回の自動 PR が merge されずに close されておらず、巡回が 2 回失敗していないもの。
      古い順に 3 件まで

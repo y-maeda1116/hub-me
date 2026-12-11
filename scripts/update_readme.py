@@ -4,8 +4,19 @@ import argparse
 import json
 import re
 import sys
+from urllib.parse import quote
 
 from gh_api import OWNER, run_gh_api
+
+
+def _grey_badge(status: str) -> str:
+    """Return a grey shields.io badge for statuses other than passing/failing.
+
+    shields.io splits the path on "-", so "-" and "_" must be doubled and
+    other characters (such as "/" in "N/A") percent-encoded.
+    """
+    message = quote(str(status).replace("-", "--").replace("_", "__"), safe="")
+    return f"![{status}](https://img.shields.io/badge/build-{message}-lightgrey)"
 
 
 def replace_section(content: str, tag: str, new_content: str) -> str:
@@ -41,10 +52,7 @@ def format_repo_status_table(status_json: str, owner: str) -> str:
         name = repo.get("name", "unknown")
         release = repo.get("latest_release", "N/A")
         build = repo.get("build_status", "N/A")
-        icon = status_icons.get(
-            build,
-            f"![{build}](https://img.shields.io/badge/build/{build}-lightgrey)",
-        )
+        icon = status_icons.get(build) or _grey_badge(build)
         issues = repo.get("open_issues", 0)
         prs = repo.get("open_prs", 0)
         issues_link = f'[{issues}](https://github.com/{owner}/{name}/issues)'

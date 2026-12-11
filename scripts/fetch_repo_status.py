@@ -5,6 +5,21 @@ import sys
 
 from gh_api import OWNER, run_gh_api
 
+# 一覧 (README の Repository Status) に載せないリポジトリ。この一覧は hub-sweep の
+# 巡回対象にもなるので、巡回させたくないものもここに入れる。
+# 所有者名と同じリポジトリ (プロフィール README) は別途除外する。
+EXCLUDED_REPOS = {
+    "hub-me",
+    "til",                          # メモ置き場。CI を持たない
+    "apple-refurb-discord-notify",  # 運用を止めた監視 bot
+}
+
+# ビルド状態の判定に使わない実行。
+# - PR のイベント: main の状態ではない
+# - skipped / cancelled / neutral: 条件で飛ばした・取り消した実行で、成否を表さない
+IGNORED_EVENTS = ("pull_request", "pull_request_target")
+IGNORED_CONCLUSIONS = ("skipped", "cancelled", "neutral", "stale")
+
 
 def get_all_repos(owner: str = OWNER) -> list[dict[str, str]]:
     """Get all public repos for the owner."""
@@ -36,10 +51,23 @@ def fetch_latest_release(repo: str, owner: str = OWNER) -> str:
 
 
 def fetch_build_status(repo: str, owner: str = OWNER) -> str:
-    """Get latest workflow run conclusion, or 'N/A' if none exists."""
+    """Get the conclusion of the latest meaningful workflow run, or 'N/A'.
+
+    PR runs and runs that were skipped or cancelled are ignored, so a
+    skipped Dependabot auto-merge on a PR branch does not hide the state
+    of the main branch.
+    """
+    ignored_events = ", ".join(f'"{event}"' for event in IGNORED_EVENTS)
+    ignored_conclusions = ", ".join(f'"{c}"' for c in IGNORED_CONCLUSIONS)
+    jq = (
+        "[.workflow_runs[]"
+        f" | select(.event | IN({ignored_events}) | not)"
+        f" | select(.conclusion != null and (.conclusion | IN({ignored_conclusions}) | not))]"
+        " | .[0].conclusion // empty"
+    )
     result = run_gh_api(
-        [f"repos/{owner}/{repo}/actions/runs?per_page=1",
-         "--jq", ".workflow_runs[0].conclusion"],
+        [f"repos/{owner}/{repo}/actions/runs?status=completed&per_page=30",
+         "--jq", jq],
     )
     if result.returncode != 0:
         return "N/A"
@@ -102,7 +130,7 @@ def fetch_repo_status(owner: str = OWNER) -> list[dict[str, str]]:
     repos = get_all_repos(owner)
     if not repos:
         return []
-    skip = {owner, "hub-me"}
+    skip = {owner, *EXCLUDED_REPOS}
     names = [info["name"] for info in repos if info["name"] not in skip]
     base_rows = []
     for name in names:
