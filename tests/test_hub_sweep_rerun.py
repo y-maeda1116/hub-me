@@ -58,6 +58,22 @@ class TestFailedRunIds(unittest.TestCase):
         ]
         self.assertEqual(failed_run_ids("alpha", checks), ["111"])
 
+    def test_cancelled_runs_are_rerun_before_failed_ones(self):
+        # nihon-no-shiro#45: the macOS job of CI got no runner and was
+        # cancelled, so the auto-merge check failed. Both runs must be re-run,
+        # CI first, or auto-merge fails again on the same cancelled job.
+        automerge = "https://github.com/y-maeda1116/alpha/actions/runs/555/job/1"
+        ci_macos = "https://github.com/y-maeda1116/alpha/actions/runs/111/job/2"
+        checks = [
+            check("fail", link=automerge, name="automerge"),
+            check("pass", link="https://github.com/y-maeda1116/alpha/actions/runs/111/job/3"),
+            check("cancel", link=ci_macos, name="build (macos-latest)"),
+        ]
+        self.assertEqual(failed_run_ids("alpha", checks), ["111", "555"])
+
+    def test_skipped_and_pending_runs_are_not_rerun(self):
+        self.assertEqual(failed_run_ids("alpha", [check("skipping"), check("pending")]), [])
+
     def test_deduplicates_run_ids(self):
         other_job = "https://github.com/y-maeda1116/alpha/actions/runs/111/job/999"
         self.assertEqual(failed_run_ids("alpha", [check("fail"), check("fail", link=other_job)]), ["111"])

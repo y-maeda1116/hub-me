@@ -213,9 +213,10 @@ def _rerun_phase(sweep: Sweep, *, area: SweepPaths, rows: list[Row]) -> list[Tar
         try:
             names = failed_check_names(fetch_checks(repo, number))
             rerun = rerun_failed(repo, number, sweep.pr(repo, number).head_sha, state_dir=area.state)
-            # GitHub reports the old failure for a moment after the re-run.
+            # GitHub reports the old failure (or cancellation) for a moment after the re-run.
             state = (
-                wait_for_checks(repo, number, timeout=RERUN_WAIT_SECONDS, stale=FAILING_ROLLUP_STATES)
+                wait_for_checks(repo, number, timeout=RERUN_WAIT_SECONDS,
+                                stale=FAILING_ROLLUP_STATES | {"CANCELLED"})
                 if rerun else ""
             )
         except GhError as exc:

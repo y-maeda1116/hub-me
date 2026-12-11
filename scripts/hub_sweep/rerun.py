@@ -2,7 +2,7 @@
 import logging
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +13,8 @@ log = logging.getLogger("hub_sweep.rerun")
 
 PASSED_CONCLUSIONS = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL", "STALE"})
 FAILURE_CONCLUSIONS = frozenset({"TIMED_OUT", "STARTUP_FAILURE"})
+# Buckets of `gh pr checks` whose workflow runs are re-run, in this order.
+RERUN_BUCKETS = ("cancel", "fail")
 
 
 @dataclass(frozen=True)
@@ -49,14 +51,22 @@ def failed_check_names(checks: list[Check]) -> list[str]:
 
 
 def failed_run_ids(repo: str, checks: list[Check]) -> list[str]:
-    """Workflow run ids behind failed checks. Check runs and external
-    services have no workflow run to re-run, so they are skipped."""
+    """Workflow run ids behind failed or cancelled checks. Check runs and
+    external services have no workflow run to re-run, so they are skipped.
+
+    Cancelled runs come first. A job GitHub could not give a runner (macOS is
+    often short of them) ends as cancelled, and a Dependabot auto-merge check
+    then fails because of it. Re-running only the auto-merge check would fail
+    again while the cancelled job stays cancelled; it has to be re-run too,
+    before the auto-merge check starts waiting for it.
+    """
     link = re.compile(rf"^https://github\.com/{OWNER}/{re.escape(repo)}/actions/runs/(\d+)(/|$)")
     ids: list[str] = []
-    for check in checks:
-        match = link.match(check.link) if check.bucket == "fail" else None
-        if match and match.group(1) not in ids:
-            ids.append(match.group(1))
+    for bucket in RERUN_BUCKETS:
+        for check in checks:
+            match = link.match(check.link) if check.bucket == bucket else None
+            if match and match.group(1) not in ids:
+                ids.append(match.group(1))
     return ids
 
 
@@ -119,7 +129,7 @@ def wait_for_checks(
     *,
     timeout: int,
     interval: int = POLL_INTERVAL_SECONDS,
-    stale: Sequence[str] = (),
+    stale: Collection[str] = (),
     sleep: Callable[[float], object] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> str:
