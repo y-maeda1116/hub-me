@@ -46,15 +46,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
+- `divination-journal` — chore: update PoE data (_2026-12-12_)
 - `Playful-Learning-Hub` — Merge pull request #49 from y-maeda1116/fix/mastery-stamp-once (_2026-12-12_)
 - `toil-buster-cli` — Merge pull request #125 from y-maeda1116/fix/insights-epoch-seconds (_2026-12-12_)
-- `games` — fix: パズル・神経衰弱・オセロの不具合を直す (#36) (_2026-12-12_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 18 repos — working with **TypeScript**, **JavaScript**, **Python**, **Go**, **CSS**
+Recently active in 19 repos — working with **TypeScript**, **JavaScript**, **Python**, **Go**, **CSS**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
