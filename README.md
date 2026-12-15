@@ -46,15 +46,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
-- `kuku19-master` — Merge pull request #22 from y-maeda1116/test/pbt (_2026-12-15_)
-- `games` — test: パズル・神経衰弱・オセロにプロパティベーステストを足す (#38) (_2026-12-15_)
-- `apple-refurb-discord-notify` — Merge pull request #10 from y-maeda1116/test/pbt (_2026-12-15_)
+- `29cm-less-than-30` — Merge pull request #13 from y-maeda1116/test/pbt (_2026-12-15_)
+- `29cm-less-than-30` — Merge branch 'main' into test/pbt (_2026-12-15_)
+- `29cm-less-than-30` — Merge pull request #17 from y-maeda1116/dependabot/npm_and_yarn/types/node-26.6.12 (_2026-12-15_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 10 repos — working with **TypeScript**, **JavaScript**, **HTML**, **CSS**, **Go**
+Recently active in 9 repos — working with **TypeScript**, **JavaScript**, **HTML**, **CSS**, **Go**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
