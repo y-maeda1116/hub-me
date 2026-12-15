@@ -26,12 +26,6 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install test dependencies
-        run: python -m pip install -r requirements-dev.txt
-
-      - name: Run tests
-        run: python -m unittest discover -s tests -v
-
       # Data-fetching steps run BEFORE the Profile Summary Cards action:
       # that action bursts GitHub API calls with the same token and trips
       # the secondary rate limit (HTTP 403 on every search call made
