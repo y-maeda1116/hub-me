@@ -45,7 +45,7 @@ def _closes(issue_number: int) -> re.Pattern:
 # the change is merged, so a line with one for any issue but the pull
 # request's own must not go out. One keyword closes one reference, so every
 # pair on the line is checked ("Fixes #5, fixes #6" closes both).
-# The rule is checked in Lean: y-maeda1116/lean-proofs, HubMe/ClosingRefs.lean.
+# The rule has been checked separately (see tests/test_pbt_closing_refs.py).
 CLOSING_REF = re.compile(
     # ASCII boundaries: Python's \b counts Japanese letters as word letters, so
     # "修正しましたfixes #6" would slip through.

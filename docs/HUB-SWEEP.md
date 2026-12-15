@@ -175,7 +175,7 @@ launchd がジョブを解除したことを確認できたときだけジョブ
   PR が対象の issue 以外を close しないようにするためです。行の途中や 2 つ目のキーワード、
   別リポジトリの参照 (`owner/repo#番号`)、`GH-番号`、issue の URL も対象です
   (PR 本文では対象の issue だけを閉じる行は残し、commit メッセージではすべて落とします)。
-  この規則は Lean で検証しています (private リポジトリ lean-proofs の HubMe/ClosingRefs.lean)
+  この規則は別途の検証で確かめています
 - 失敗 PR の修正は、その PR の head ブランチにだけ push します。ブランチ名が PR の base や
   リポジトリの default ブランチと同じときは push しません
 - 巡回自身の git コマンドは hook を実行しません。push や commit の前に、bare クローンに

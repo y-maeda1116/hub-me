@@ -89,7 +89,7 @@ class TestPrText(unittest.TestCase):
     def test_body_cannot_close_another_issue_in_any_form(self):
         # Each of these was left in by the old rule, which looked only at a
         # keyword at the start of the line and at the first "#" after it.
-        # Checked in Lean: y-maeda1116/lean-proofs, HubMe/ClosingRefs.lean.
+        # Checked separately; tests/test_pbt_closing_refs.py covers it too.
         for line in (
             "Fixes #40, fixes #6",                       # a second keyword on the line
             "This also fixes #6",                        # a keyword in the middle
