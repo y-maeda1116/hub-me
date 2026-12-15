@@ -1,0 +1,2 @@
+# テスト用のダミー（秘密情報を伏せる処理のテストに置いた、鍵の見出しだけの文字列）
+79458693eac326cb3ec4d0dc13ec733b867e7922:tests/test_hub_sweep_safe_text.py:private-key:29
