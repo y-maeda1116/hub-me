@@ -40,7 +40,7 @@ svg {
 /* --- theme (旧 tailwind.config より) --- */
 /*
  * surface-0 #0a0a0f / surface-1 #12121a / surface-2 #1a1a26 / surface-3 #22222f
- * accent #34d399 / muted #6b7280
+ * accent #34d399 / muted #8b92a0(暗い背景でコントラスト 4.5:1 以上にするため #6b7280 から調整)
  * mono: "JetBrains Mono" / sans: "DM Sans"
  */
 
@@ -124,10 +124,10 @@ svg {
 .text-white { color: #ffffff; }
 .text-gray-300 { color: #d1d5db; }
 .text-gray-400 { color: #9ca3af; }
-.text-gray-500 { color: #6b7280; }
+.text-gray-500 { color: #959cab; }
 .text-red-300\/80 { color: rgba(252, 165, 165, 0.8); }
 .text-red-400 { color: #f87171; }
-.text-muted { color: #6b7280; }
+.text-muted { color: #8b92a0; }
 .text-accent { color: #34d399; }
 
 /* --- typography --- */
