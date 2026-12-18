@@ -1,2 +1,2 @@
 # Test-only dependencies (CI installs these before running the tests).
-hypothesis==6.173.3
+hypothesis==6.175.0
