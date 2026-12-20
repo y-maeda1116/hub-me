@@ -46,15 +46,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
+- `divination-journal` — chore: update PoE data (_2026-12-19_)
 - `divination-journal` — chore: update PoE data (_2026-12-18_)
 - `go-shichi-go` — build(deps): hono を 5.0.3 に上げ、リクエスト本文の型を指定する (#147) (_2026-12-18_)
-- `security-base` — docs: SYNC_TOKEN の対象数と作り直しの手順を README に書く (#118) (_2026-12-18_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 27 repos — working with **TypeScript**, **JavaScript**, **Python**, **Go**, **CSS**
+Recently active in 25 repos — working with **TypeScript**, **JavaScript**, **Go**, **Python**, **CSS**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
