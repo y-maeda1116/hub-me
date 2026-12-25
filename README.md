@@ -16,7 +16,7 @@
 | [ts-template-base](https://github.com/y-maeda1116/ts-template-base) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/ts-template-base/issues) | [1](https://github.com/y-maeda1116/ts-template-base/pulls) |
 | [toil-buster-cli](https://github.com/y-maeda1116/toil-buster-cli) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/toil-buster-cli/issues) | [0](https://github.com/y-maeda1116/toil-buster-cli/pulls) |
 | [python-template-base](https://github.com/y-maeda1116/python-template-base) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/python-template-base/issues) | [0](https://github.com/y-maeda1116/python-template-base/pulls) |
-| [template-rust-cross](https://github.com/y-maeda1116/template-rust-cross) | `N/A` | ![failing](https://img.shields.io/badge/build-failing-red) | [0](https://github.com/y-maeda1116/template-rust-cross/issues) | [0](https://github.com/y-maeda1116/template-rust-cross/pulls) |
+| [template-rust-cross](https://github.com/y-maeda1116/template-rust-cross) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/template-rust-cross/issues) | [0](https://github.com/y-maeda1116/template-rust-cross/pulls) |
 | [template-scheduled-bot](https://github.com/y-maeda1116/template-scheduled-bot) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/template-scheduled-bot/issues) | [0](https://github.com/y-maeda1116/template-scheduled-bot/pulls) |
 | [template-web-pwa](https://github.com/y-maeda1116/template-web-pwa) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/template-web-pwa/issues) | [0](https://github.com/y-maeda1116/template-web-pwa/pulls) |
 | [math-training-kids](https://github.com/y-maeda1116/math-training-kids) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/math-training-kids/issues) | [0](https://github.com/y-maeda1116/math-training-kids/pulls) |
@@ -26,7 +26,7 @@
 | [bean-watcher](https://github.com/y-maeda1116/bean-watcher) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/bean-watcher/issues) | [0](https://github.com/y-maeda1116/bean-watcher/pulls) |
 | [go-shichi-go](https://github.com/y-maeda1116/go-shichi-go) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/go-shichi-go/issues) | [0](https://github.com/y-maeda1116/go-shichi-go/pulls) |
 | [tokyo-hidden-transfers](https://github.com/y-maeda1116/tokyo-hidden-transfers) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/tokyo-hidden-transfers/issues) | [0](https://github.com/y-maeda1116/tokyo-hidden-transfers/pulls) |
-| [security-base](https://github.com/y-maeda1116/security-base) | `v1.1.0` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/security-base/issues) | [0](https://github.com/y-maeda1116/security-base/pulls) |
+| [security-base](https://github.com/y-maeda1116/security-base) | `v1.2.0` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/security-base/issues) | [0](https://github.com/y-maeda1116/security-base/pulls) |
 | [pack-and-go](https://github.com/y-maeda1116/pack-and-go) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/pack-and-go/issues) | [0](https://github.com/y-maeda1116/pack-and-go/pulls) |
 | [habit-tracker-pwa](https://github.com/y-maeda1116/habit-tracker-pwa) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/habit-tracker-pwa/issues) | [0](https://github.com/y-maeda1116/habit-tracker-pwa/pulls) |
 | [cam-cheat-sheet](https://github.com/y-maeda1116/cam-cheat-sheet) | `N/A` | ![passing](https://img.shields.io/badge/build-passing-brightgreen) | [0](https://github.com/y-maeda1116/cam-cheat-sheet/issues) | [0](https://github.com/y-maeda1116/cam-cheat-sheet/pulls) |
@@ -47,15 +47,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
-- `Playful-Learning-Hub` — docs: 衆議院の定数が変わる時期の説明をくわしくする (#100) (_2026-12-24_)
-- `Playful-Learning-Hub` — feat: 中3の英語コースを追加する (#99) (_2026-12-24_)
-- `Playful-Learning-Hub` — feat: 中3の国語コースを追加する (#98) (_2026-12-24_)
+- `template-web-pwa` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#19) (_2026-12-25_)
+- `template-scheduled-bot` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#7) (_2026-12-25_)
+- `template-rust-cross` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#16) (_2026-12-25_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 3 repos — working with **JavaScript**, **TypeScript**, **CSS**, **HTML**, **Go**
+Recently active in 5 repos — working with **JavaScript**, **TypeScript**, **CSS**, **HTML**, **Go**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
