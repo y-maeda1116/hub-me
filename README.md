@@ -47,15 +47,15 @@
 ## Recent Activity
 
 <!-- RECENT_COMMITS -->
+- `divination-journal` — chore: update PoE data (_2026-12-26_)
 - `template-web-pwa` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#19) (_2026-12-25_)
 - `template-scheduled-bot` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#7) (_2026-12-25_)
-- `template-rust-cross` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#16) (_2026-12-25_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
 
 <!-- CURRENT_FOCUS -->
-Recently active in 5 repos — working with **JavaScript**, **TypeScript**, **CSS**, **HTML**, **Go**
+Recently active in 7 repos — working with **JavaScript**, **TypeScript**, **CSS**, **HTML**, **Go**
 <!-- /CURRENT_FOCUS -->
 
 ## Language Versions
