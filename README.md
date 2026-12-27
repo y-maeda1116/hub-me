@@ -48,8 +48,8 @@
 
 <!-- RECENT_COMMITS -->
 - `divination-journal` — chore: update PoE data (_2026-12-26_)
+- `divination-journal` — chore: update PoE data (_2026-12-26_)
 - `template-web-pwa` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#19) (_2026-12-25_)
-- `template-scheduled-bot` — ci: security-base の共通ワークフローを v1.2.0 に上げる (#7) (_2026-12-25_)
 <!-- /RECENT_COMMITS -->
 
 ## Current Focus
