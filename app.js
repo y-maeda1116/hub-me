@@ -189,6 +189,7 @@
   function filterRepos(repos) {
     return repos.filter(function (repo) {
       if (repo.fork) return false;
+      if (repo.archived || repo.private) return false;
       if (EXCLUDED_REPOS.indexOf(repo.name) !== -1) return false;
       return true;
     });

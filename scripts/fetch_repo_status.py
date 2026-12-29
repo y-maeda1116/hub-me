@@ -8,6 +8,7 @@ from gh_api import OWNER, run_gh_api
 # 一覧 (README の Repository Status) に載せないリポジトリ。この一覧は hub-sweep の
 # 巡回対象にもなるので、巡回させたくないものもここに入れる。
 # 所有者名と同じリポジトリ (プロフィール README) は別途除外する。
+# アーカイブ済みと非公開のリポジトリは get_all_repos が自動で外すので、書かなくてよい。
 EXCLUDED_REPOS = {
     "hub-me",
     "til",                          # メモ置き場。CI を持たない
@@ -22,10 +23,10 @@ IGNORED_CONCLUSIONS = ("skipped", "cancelled", "neutral", "stale")
 
 
 def get_all_repos(owner: str = OWNER) -> list[dict[str, str]]:
-    """Get all public repos for the owner."""
+    """Get the owner's repos, leaving out archived and private ones."""
     result = run_gh_api(
         [f"users/{owner}/repos?per_page=100&type=owner&sort=updated",
-         "--jq", "[.[] | {name: .name}]"],
+         "--jq", "[.[] | select((.archived or .private) | not) | {name: .name}]"],
     )
     if result.returncode != 0 or not result.stdout.strip():
         print(f"error: gh api users/repos failed (rc={result.returncode}): {(result.stderr or '').strip()}",

@@ -299,6 +299,24 @@ class TestGetAllRepos(unittest.TestCase):
         result = get_all_repos("test-user")
         self.assertEqual(result, [])
 
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_jq_filter_drops_archived_and_private_repos(self):
+        with patch("gh_api.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="[]")
+            get_all_repos("test-user")
+        args = mock_run.call_args[0][0]
+        repos = [
+            {"name": "active", "archived": False, "private": False},
+            {"name": "old", "archived": True, "private": False},
+            {"name": "secret", "archived": False, "private": True},
+            {"name": "old-secret", "archived": True, "private": True},
+        ]
+        result = subprocess.run(
+            ["jq", "-c", args[args.index("--jq") + 1]],
+            input=json.dumps(repos), capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(result.stdout), [{"name": "active"}])
+
 
 class TestMain(unittest.TestCase):
     @patch("fetch_repo_status.fetch_repo_status", return_value=[])
