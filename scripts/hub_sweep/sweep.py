@@ -19,7 +19,6 @@ from pathlib import Path
 from .attempts import read_failures, record_failure
 from .collect import Sweep, Target, collect
 from .config import (
-    FAILING_ROLLUP_STATES,
     RERUN_WAIT_SECONDS,
     RUN_DEADLINE_SECONDS,
     REPO_ROOT,
@@ -40,7 +39,7 @@ from .report import (
     render_failure,
     render_report,
 )
-from .rerun import failed_check_names, fetch_checks, rerun_failed, wait_for_checks
+from .rerun import failed_check_names, fetch_checks, rerun_checks, rerun_failed, wait_for_checks
 from .safe_text import for_public
 from .target import Outcome, process_target
 
@@ -211,12 +210,12 @@ def _rerun_phase(sweep: Sweep, *, area: SweepPaths, rows: list[Row]) -> list[Tar
     for target in sweep.pr_targets:
         repo, number = target.repo, target.number
         try:
-            names = failed_check_names(fetch_checks(repo, number))
+            checks = fetch_checks(repo, number)
+            names = failed_check_names(checks)
             rerun = rerun_failed(repo, number, sweep.pr(repo, number).head_sha, state_dir=area.state)
-            # GitHub reports the old failure (or cancellation) for a moment after the re-run.
             state = (
                 wait_for_checks(repo, number, timeout=RERUN_WAIT_SECONDS,
-                                stale=FAILING_ROLLUP_STATES | {"CANCELLED"})
+                                replaced=rerun_checks(repo, checks, rerun))
                 if rerun else ""
             )
         except GhError as exc:

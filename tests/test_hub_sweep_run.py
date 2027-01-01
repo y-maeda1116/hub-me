@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 from hub_sweep.agent import AgentResult, parse_result
 from hub_sweep.attempts import read_failures, record_failure
 from hub_sweep.collect import Excluded, Issue, PullRequest, Sweep, Target
-from hub_sweep.config import FAILING_ROLLUP_STATES, RUN_DEADLINE_SECONDS, SweepPaths
+from hub_sweep.config import RUN_DEADLINE_SECONDS, SweepPaths
 from hub_sweep.gh import GhError
 from hub_sweep.git import LOCATION_VARS, GitError, prepare_worktree, squash_commit
 from hub_sweep.publish import PublishResult, commit_message
@@ -585,9 +585,9 @@ class TestRerunPhase(CmdRunCase):
         self.assertIn("### 再実行して成功した PR (flaky)", self.posted)
         self.assertIn("build", self.posted)
         self.mocks["rerun_failed"].assert_called_once_with("beta", 32, "b" * 40, state_dir=self.area.state)
-        # GitHub reports the old failure for a moment after the re-run.
+        # The wait has to know which checks were re-run: GitHub leaves them out for a moment.
         self.mocks["wait_for_checks"].assert_called_once_with(
-            "beta", 32, timeout=1200, stale=FAILING_ROLLUP_STATES | {"CANCELLED"}
+            "beta", 32, timeout=1200, replaced=self.mocks["fetch_checks"].return_value
         )
 
     def test_rerun_that_still_fails_goes_to_the_agent(self):
