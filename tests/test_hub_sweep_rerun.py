@@ -13,6 +13,7 @@ from hub_sweep.rerun import (
     Check,
     failed_run_ids,
     fetch_checks,
+    rerun_checks,
     rerun_failed,
     rollup_state,
     summarize_rollup,
@@ -30,6 +31,15 @@ def check(bucket, link=RUN_LINK, name="build"):
 
 def check_run(conclusion, status="COMPLETED"):
     return {"__typename": "CheckRun", "conclusion": conclusion, "status": status}
+
+
+def rollup_check(name, job, conclusion, *, status="COMPLETED", workflow="CI"):
+    """A check as `statusCheckRollup` lists it. `job` is the job id in its link."""
+    return check_run(conclusion, status) | {
+        "name": name,
+        "workflowName": workflow,
+        "detailsUrl": f"https://github.com/y-maeda1116/alpha/actions/runs/111/job/{job}",
+    }
 
 
 class TestFetchChecks(unittest.TestCase):
@@ -113,6 +123,14 @@ class TestRerunFailed(unittest.TestCase):
         self.assertFalse((self.state / "rerun").exists())
 
 
+class TestRerunChecks(unittest.TestCase):
+    def test_failed_and_cancelled_checks_of_the_rerun_runs(self):
+        other_run = RUN_LINK.replace("111", "555")
+        failed, cancelled = check("fail"), check("cancel", name="mac")
+        checks = [failed, cancelled, check("pass"), check("fail", link=other_run), check("fail", link=CHECK_RUN_LINK)]
+        self.assertEqual(rerun_checks("alpha", checks, ["111"]), [failed, cancelled])
+
+
 class TestSummarizeRollup(unittest.TestCase):
     def test_pending_wins_over_failure(self):
         checks = [check_run("FAILURE"), check_run("", status="IN_PROGRESS")]
@@ -162,28 +180,60 @@ class TestWaitForChecks(unittest.TestCase):
         self.assertEqual(state.call_count, 2)
         self.assertEqual(sleep_mock.call_count, 1)
 
-    def test_a_state_that_is_still_the_old_one_is_waited_past(self):
-        # Right after a re-run GitHub keeps reporting the old FAILURE for a
-        # moment. Read then, it looks as if the re-run failed too.
+    def wait_through(self, *rollups, replaced, clock=None):
+        """Feed one rollup per poll and return the state that ends the wait."""
         with (
-            patch("hub_sweep.rerun.rollup_state", side_effect=["FAILURE", "FAILURE", "PENDING", "SUCCESS"]) as state,
+            patch("hub_sweep.rerun.gh_json", side_effect=[{"statusCheckRollup": r} for r in rollups]) as gj,
             patch("hub_sweep.rerun.time.sleep"),
-            patch("hub_sweep.rerun.time.monotonic", side_effect=[0, 1, 2, 3]),
+            patch("hub_sweep.rerun.time.monotonic", side_effect=clock or range(len(rollups) + 1)),
         ):
-            result = wait_for_checks("alpha", 12, timeout=600, interval=60, stale=("FAILURE",))
-        self.assertEqual(result, "SUCCESS")
-        self.assertEqual(state.call_count, 4)
+            state = wait_for_checks("alpha", 12, timeout=600, interval=60, replaced=replaced)
+        self.assertEqual(gj.call_count, len(rollups))
+        return state
 
-    def test_an_old_state_that_never_changes_is_returned_at_the_timeout(self):
-        with (
-            patch("hub_sweep.rerun.rollup_state", return_value="FAILURE") as state,
-            patch("hub_sweep.rerun.time.sleep") as sleep_mock,
-            patch("hub_sweep.rerun.time.monotonic", side_effect=[0, 0, 700]),
-        ):
-            result = wait_for_checks("alpha", 12, timeout=600, interval=60, stale=("FAILURE", "ERROR"))
-        self.assertEqual(result, "FAILURE")
-        self.assertEqual(state.call_count, 2)
-        self.assertEqual(sleep_mock.call_count, 1)
+    def test_a_rerun_check_that_is_missing_for_a_moment_is_not_a_pass(self):
+        # Seen on go-shichi-go#172: right after the re-run GitHub drops the
+        # failed checks, and only the ones that passed are left.
+        passed = rollup_check("lint", 1, "SUCCESS")
+        state = self.wait_through(
+            [passed, rollup_check("build", 222, "FAILURE")],
+            [passed],
+            [passed, rollup_check("build", 900, "", status="QUEUED")],
+            [passed, rollup_check("build", 900, "FAILURE")],
+            replaced=[check("fail")],
+        )
+        self.assertEqual(state, "FAILURE")
+
+    def test_the_old_result_is_waited_past(self):
+        for old in ("FAILURE", "CANCELLED"):
+            with self.subTest(old=old):
+                state = self.wait_through(
+                    [rollup_check("build", 222, old)],
+                    [rollup_check("build", 900, "SUCCESS")],
+                    replaced=[check("fail")],
+                )
+                self.assertEqual(state, "SUCCESS")
+
+    def test_every_rerun_check_has_to_be_back(self):
+        automerge = check("fail", link=RUN_LINK.replace("222", "223"), name="automerge")
+        state = self.wait_through(
+            [rollup_check("build", 900, "SUCCESS")],
+            [rollup_check("build", 900, "SUCCESS"), rollup_check("automerge", 901, "SUCCESS")],
+            replaced=[check("fail"), automerge],
+        )
+        self.assertEqual(state, "SUCCESS")
+
+    def test_a_same_named_check_of_another_workflow_does_not_count(self):
+        other = rollup_check("build", 901, "SUCCESS", workflow="Deploy")
+        state = self.wait_through(
+            [other], [other, rollup_check("build", 900, "FAILURE")], replaced=[check("fail")],
+        )
+        self.assertEqual(state, "FAILURE")
+
+    def test_a_rerun_check_that_never_comes_back_is_pending_at_the_timeout(self):
+        passed = rollup_check("lint", 1, "SUCCESS")
+        state = self.wait_through([passed], [passed], replaced=[check("fail")], clock=[0, 0, 700])
+        self.assertEqual(state, "PENDING")
 
 
 if __name__ == "__main__":
